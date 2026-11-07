@@ -19,6 +19,15 @@ bool ResizeGameWindow(UINT clientWidth, UINT clientHeight);
 // le focus. Renvoie true si le jeu est au premier plan.
 bool BringGameToFront();
 
+// Rotation à la souris : la fenêtre du jeu dépasse l'écran (résolution du casque) et le jeu
+// recentre le curseur en son milieu, souvent hors de l'écran : le curseur bute sur le bord et les
+// clics partent vers le bureau. Pendant le combat (signalé par le rendu de la scène), le curseur
+// est confiné à la partie visible de la zone cliente.
+void RequestCursorConfine();      // thread du jeu : scène de combat rendue cette image
+// Thread XR, à chaque tour : pose / lève le confinement ; always = aussi hors combat (mode classique)
+void MaintainCursorConfine(bool enabled, bool always);
+void ReleaseCursorConfine();
+
 // Déchargement de la DLL : rend à la fenêtre sa procédure d'origine
 void RestoreGameWindow();
 

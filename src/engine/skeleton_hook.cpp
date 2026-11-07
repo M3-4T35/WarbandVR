@@ -18,6 +18,7 @@
 #include "engine/camera_hook.h"
 #include "engine/combat_hook.h"
 #include "engine/rgl.h"
+#include "input/dinput_hook.h"
 #include "util/config.h"
 #include "util/log.h"
 #include "util/pattern.h"
@@ -440,6 +441,11 @@ bool ApplyTwoHandGrip(xr::HandPose hands[2])
 
 void ApplyArms(rgl::Skeleton* sk, const rgl::Transform& frame, const rgl::Transform& camera)
 {
+    // Mode classique (souris et clavier) : animations du jeu
+    if (input::ClassicMode()) {
+        ReleaseTwoHandGrip();
+        return;
+    }
     xr::HandPose hands[2];
     xr::GetHands(hands);
     xr::HeadPose head;

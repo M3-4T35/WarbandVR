@@ -166,7 +166,7 @@ runtime. Warband graphics and the game language apply at the next launch.
 | Preset | Contents |
 |---|---|
 | **PCVR (default)** | VR settings validated on the Quest 2, true stereo; Warband graphics on **Ultra**, without depth of field blur |
-| **Steam Frame (standalone)** | True stereo, render scale 0.85; Warband graphics on **Low**, with maximum blood (72 image pairs per second validated in the headset) |
+| **Steam Frame (standalone)** | True stereo, render scale 0.85, light GPU sync, CPU-friendly copy wait, 10 ms head prediction; Warband graphics on **Low**, with maximum blood (72 image pairs per second validated in the headset) |
 | Your own | *Save as…* stores them in `warband_vr_presets\` (next to the `.ini`); *Export…* writes a file anywhere; *Import…* adds one and applies it; *Delete* |
 
 Picking a preset applies it at once in the window; *PLAY* or *Save* writes it. A preset does
@@ -211,6 +211,7 @@ for the modules that provide that language.
 | | **Stick turning mode**: smooth / snap | Smooth |
 | | Snap turning: step | 30° |
 | | Turning stick deadzone | 0.2 |
+| | Experimental: **keyboard + mouse + VR headset mode** / its turning speed (1 = the game's mouse sensitivity) | No / 1 |
 | | Jump threshold (right stick up) | 0.7 |
 | | Crosshair source at start: gaze / left hand / right hand | Gaze |
 | Combat | Gesture attacks | Yes |
@@ -227,6 +228,8 @@ for the modules that provide that language.
 | | **True stereo** | Yes |
 | | Virtual screen drawn with the controllers: auto (SteamVR) / always / never | Auto |
 | | Diagnostics: right eye first, left image in both eyes, frame timings in the log | No |
+| | Experimental: extra head prediction (ms) | 0 |
+| | Experimental: lighter GPU synchronization, free the CPU while waiting for copies | No |
 
 ## Controls
 
@@ -260,6 +263,19 @@ to travel there, exactly as with the mouse. The same buttons as the virtual scre
 / down = zoom, left / right = rotate the camera). Off in the settings (*Immersive campaign map*):
 the map stays on the virtual screen. *Interface size* widens the map camera's field of view: the
 interface and the clickable area get bigger and stay aligned with the map.
+
+### Keyboard + mouse + VR headset mode (experimental)
+
+Play with keyboard and mouse while wearing the headset (setting in the Advanced tab, off by default:
+it caused stutter on the Steam Frame standalone). As soon as the mouse or keyboard is used:
+
+- moving the mouse **left / right turns the body** (speed relative to the game's mouse
+  sensitivity), **up / down raises or lowers the view** (in addition to your head); you aim with your gaze;
+- the game plays as without VR: its own animations and attacks (clicks), no VR arms or gestures;
+- in menus, the mouse moves the cursor shown on the virtual screen (and on the campaign map);
+- the Windows cursor is kept inside the game window, so clicks never leave the game.
+
+A button, trigger or stick of a controller switches back to VR controls.
 
 ### Combat, towns, walking
 
@@ -357,6 +373,10 @@ campaign, not in custom battles.
   streamed Steam Frame. If an eye looks wrong, turn it off (alternate-eye rendering).
 - **Pair-based pacing and true stereo**: validated on the standalone and streamed Steam Frame;
   not yet revalidated on the Quest 2.
+- **Keyboard + mouse + VR headset mode** (experimental): validated on PC only; it caused stutter on
+  the standalone Steam Frame.
+- **Lighter GPU synchronization** (on in the Steam Frame preset): if the virtual screen stops
+  updating in a menu, turn it off (Advanced tab).
 - **Crouching**: not bound (disabled in Native).
 - **Order map**: only exists if the module provides it (in Native: in the campaign, not in
   custom battles). The radial menu works everywhere.

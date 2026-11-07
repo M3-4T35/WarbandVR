@@ -56,6 +56,11 @@ enum class Id {
     TrueStereo,
     ScreenInHandsLayer,
     DebugCapture,
+    HeadPredictionMs,
+    LightGpuSync,
+    CopyWaitYield,
+    MouseTurning,
+    MouseTurnSpeed,
     Count
 };
 

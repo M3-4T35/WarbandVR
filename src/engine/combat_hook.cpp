@@ -15,6 +15,7 @@
 #include "engine/camera_hook.h"
 #include "engine/skeleton_hook.h"
 #include "engine/rgl.h"
+#include "input/dinput_hook.h"
 #include "util/config.h"
 #include "util/log.h"
 #include "util/pattern.h"
@@ -221,6 +222,13 @@ constexpr ULONGLONG kViewRetryMs = 800;    // délai avant de renvoyer R (le tem
 constexpr int kViewMaxRequests = 4;
 ULONGLONG g_viewSinceMs = 0, g_viewRequestMs = 0;
 int g_viewRequests = 0;
+// L'agent du joueur garde souvent la même adresse d'une mission à l'autre (siège après une bataille) :
+// une nouvelle mission se reconnaît aussi à la carte du monde affichée entre les deux, ou à une longue
+// interruption du rendu de la scène (chargement, menus) - sauf si le joueur a choisi sa vue avec cet agent
+constexpr ULONGLONG kViewGapMs = 3000;
+ULONGLONG g_viewLastSeenMs = 0;
+ULONGLONG g_viewMapMs = 0; // dernière image de la carte du monde
+bool g_viewChosen = false; // le joueur a changé de vue lui-même avec cet agent
 int g_logged = 0;
 int g_loggedStarts = 0;
 
@@ -369,7 +377,7 @@ int __fastcall HkCheckDefend(void* self, int agentA, int agentB, void* missile, 
     int result = g_checkDefend(self, agentA, agentB, missile, v1, v2, mode, out);
     const int player = PlayerAgentNo();
     rgl::Vector4 center;
-    if (agentB == player && result == kDefendNone && v1 && v2 && config::GetBool(config::Id::ShieldAlwaysActive) &&
+    if (agentB == player && result == kDefendNone && v1 && v2 && config::GetBool(config::Id::ShieldAlwaysActive) && !input::ClassicMode() &&
         PlayerHasShield() &&
         GetPlayerShieldCenter(center)) {
         const float d = DistancePointSegment(center, *v1, *v2);
@@ -445,7 +453,8 @@ uintptr_t __fastcall HkUpdateMelee(uint8_t* agent, float dt)
         g_lastMeleeLog = now;
     }
     const Weapon weapon = ReadWeapon(agent);
-    if (!xr::IsAlwaysActive() || gameAttacking || weapon.item[0] < 0 || !IsMelee(weapon.type)) {
+    if (!xr::IsAlwaysActive() || input::ClassicMode() || gameAttacking || weapon.item[0] < 0 ||
+        !IsMelee(weapon.type)) {
         g_swinging = false;
         return result;
     }
@@ -504,6 +513,11 @@ bool PlayerHoldsTwoHandedWeapon()
     return g_twoHandedHeld;
 }
 
+void NoteMapShown()
+{
+    g_viewMapMs = GetTickCount64();
+}
+
 bool PlayerHoldsMeleeWeapon()
 {
     return g_meleeHeld;
@@ -524,19 +538,36 @@ void UpdatePlayerWeapon()
     // Nouvel agent du joueur (début de mission) en vue 3e personne : passer en 1re personne,
     // une fois ; le joueur reste libre de rechanger (clic du stick droit)
     const ULONGLONG now = GetTickCount64();
-    if (agent && agent != g_viewAgent) {
+    // Carte affichée (l'agent de la mission précédente peut rester valide) : rien à vérifier
+    const bool onMap = g_viewMapMs && now - g_viewMapMs < 250;
+    if (onMap)
+        agent = nullptr;
+    const bool mapSince = g_viewMapMs > g_viewLastSeenMs;
+    const bool sameAgentAgain = agent && agent == g_viewAgent &&
+                                (mapSince || (g_viewLastSeenMs && now - g_viewLastSeenMs >= kViewGapMs && !g_viewChosen));
+    if (agent && (agent != g_viewAgent || sameAgentAgain)) {
+        if (sameAgentAgain)
+            LOG_ENGINE("agent du joueur a la meme adresse apres %s : nouvelle apparition",
+                       mapSince ? "la carte du monde" : "une interruption du rendu");
         g_viewAgent = agent;
         g_viewSinceMs = now;
         g_viewRequestMs = 0;
         g_viewRequests = 0;
+        g_viewChosen = false;
         xr::TakeManualViewToggle(); // un changement d'une mission précédente ne compte pas
     } else if (!agent) {
         g_viewAgent = nullptr;
     }
+    if (agent) {
+        g_viewLastSeenMs = now;
+    }
+    if (agent && g_viewSinceMs && now - g_viewSinceMs >= kViewCheckMs && xr::TakeManualViewToggle())
+        g_viewChosen = true;
     if (agent && g_viewSinceMs && now - g_viewSinceMs < kViewCheckMs) {
         const uint8_t* game = g_game ? *g_game : nullptr;
         if (xr::TakeManualViewToggle()) {
             g_viewSinceMs = 0; // le joueur choisit sa vue
+            g_viewChosen = true;
         } else if (game && *reinterpret_cast<const int32_t*>(game + kGameCameraMode) == 0 &&
                    g_viewRequests < kViewMaxRequests && (!g_viewRequestMs || now - g_viewRequestMs >= kViewRetryMs)) {
             if (g_viewRequests > 0)

@@ -168,7 +168,7 @@ prochain lancement.
 | Préréglage | Contenu |
 |---|---|
 | **PCVR (défaut)** | Réglages VR validés au Quest 2, vraie stéréo ; graphismes de Warband en **Ultra**, sans le flou de profondeur de champ |
-| **Steam Frame (autonome)** | Vraie stéréo, échelle de rendu 0,85 ; graphismes de Warband en **Bas**, avec le sang au maximum (72 paires d'images par seconde validées au casque) |
+| **Steam Frame (autonome)** | Vraie stéréo, échelle de rendu 0,85, synchronisation GPU allégée, attente de copie qui libère le processeur, prédiction de la tête 10 ms ; graphismes de Warband en **Bas**, avec le sang au maximum (72 paires d'images par seconde validées au casque) |
 | Les vôtres | *Enregistrer…* les range dans `warband_vr_presets\` (à côté du `.ini`) ; *Exporter…* écrit un fichier où vous voulez ; *Importer…* en ajoute un et l'applique ; *Supprimer* |
 
 Choisir un préréglage l'applique aussitôt dans la fenêtre ; *JOUER* ou *Enregistrer*
@@ -214,6 +214,7 @@ prochain lancement, pour les modules qui proposent cette langue.
 | | **Mode de rotation** : continue / par crans | Continue |
 | | Rotation par crans : cran | 30° |
 | | Zone morte du stick de rotation | 0,2 |
+| | Expérimental : **mode clavier souris + casque VR** / sa vitesse de rotation (1 = sensibilité de la souris du jeu) | Non / 1 |
 | | Seuil du saut (stick droit vers le haut) | 0,7 |
 | | Source du réticule au démarrage : regard / main gauche / main droite | Regard |
 | Combat | Attaques au geste | Oui |
@@ -230,6 +231,8 @@ prochain lancement, pour les modules qui proposent cette langue.
 | | **Vraie stéréo** | Oui |
 | | Écran virtuel dessiné avec les manettes : auto (SteamVR) / toujours / jamais | Auto |
 | | Diagnostics : œil droit en premier, image gauche dans les deux yeux, temps par image dans le log | Non |
+| | Expérimental : prédiction de la tête en plus (ms) | 0 |
+| | Expérimental : synchronisation GPU allégée, libérer le processeur pendant l'attente des copies | Non |
 
 ## Commandes
 
@@ -264,6 +267,19 @@ virtuel (stick haut / bas = zoom, gauche / droite = rotation de la caméra). Dé
 réglages (*Carte de campagne immersive*) : la carte reste alors sur l'écran virtuel.
 *Taille de l'interface* élargit le champ de vue de la caméra de la carte : l'interface et la zone
 cliquable grandissent en restant alignées sur la carte.
+
+### Mode clavier souris + casque VR (expérimental)
+
+Jouer au clavier et à la souris avec le casque (réglage de l'onglet Avancé, désactivé par défaut :
+il a provoqué des saccades sur le Steam Frame en autonome). Dès que la souris ou le clavier sert :
+
+- bouger la souris **à gauche / à droite tourne le corps** (vitesse relative à la sensibilité de la
+  souris du jeu), **en haut / en bas monte ou baisse la vue** (en plus de la tête) ; on vise au regard ;
+- le jeu se joue comme sans VR : ses animations et ses coups (clics), sans bras VR ni gestes ;
+- dans les menus, la souris déplace le curseur affiché sur l'écran virtuel (et sur la carte de campagne) ;
+- le curseur Windows reste dans la fenêtre du jeu : les clics ne sortent jamais du jeu.
+
+Un bouton, une gâchette ou un stick des manettes revient aux commandes VR.
 
 ### Combat, villes, déplacements
 
@@ -364,6 +380,10 @@ en campagne, pas en bataille personnalisée.
   le Steam Frame en streaming. Si un œil a l'air faux, désactivez-la (rendu alterné).
 - **Cadence par paires et vraie stéréo** : validées sur le Steam Frame en autonome et en
   streaming ; pas encore revalidées au Quest 2.
+- **Mode clavier souris + casque VR** (expérimental) : validé sur PC seulement ; il a provoqué des
+  saccades sur le Steam Frame en autonome.
+- **Synchronisation GPU allégée** (activée dans le préréglage Steam Frame) : si l'écran virtuel ne se met
+  plus à jour dans un menu, désactivez-la (onglet Avancé).
 - **S'accroupir** : non associé (désactivé dans Native).
 - **Carte des ordres** : n'existe que si le module la propose (dans Native : en campagne, pas
   en bataille personnalisée). Le menu radial, lui, fonctionne partout.

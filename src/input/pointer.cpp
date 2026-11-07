@@ -26,11 +26,52 @@ bool g_loggedFirst = false;
 int g_loggedReads = 0;
 int g_loggedClicks = 0;
 
+// Mode classique : curseur à nous, déplacé par la vraie souris (le vrai curseur Windows, confiné à
+// la partie visible de la fenêtre, ne peut pas atteindre tout l'écran du jeu)
+float g_mouseX = -1, g_mouseY = -1; // coordonnées clientes, -1 = pas encore placé
+bool g_mouseShown = false;
+bool g_loggedMouseCursor = false;
+
+// Fenêtre du jeu de la taille du casque (~2600 pixels de haut) : un mouvement de souris y couvre
+// la même part de l'écran que sur un bureau en 1080p. Appelé sous g_mutex.
+void UpdateMouseCursor(HWND hwnd)
+{
+    int dx = 0, dy = 0;
+    TakeRealCursorMotion(dx, dy);
+    RECT client{};
+    if (!GetClientRect(hwnd, &client) || client.right <= 0 || client.bottom <= 0)
+        return;
+    if (g_mouseX < 0) {
+        // Départ : là où pointait la manette, sinon au centre
+        g_mouseX = g_onScreen ? static_cast<float>(g_client.x) : client.right / 2.0f;
+        g_mouseY = g_onScreen ? static_cast<float>(g_client.y) : client.bottom / 2.0f;
+    }
+    const float scale = client.bottom / 1080.0f;
+    g_mouseX = std::clamp(g_mouseX + dx * scale, 0.0f, client.right - 1.0f);
+    g_mouseY = std::clamp(g_mouseY + dy * scale, 0.0f, client.bottom - 1.0f);
+}
+
 BOOL WINAPI HkGetCursorPos(LPPOINT pt)
 {
     if (pt) {
         HWND hwnd = render::GameWindow();
         std::lock_guard lock(g_mutex);
+        if (hwnd && ClassicMode()) {
+            UpdateMouseCursor(hwnd);
+            POINT p{static_cast<LONG>(g_mouseX), static_cast<LONG>(g_mouseY)};
+            ClientToScreen(hwnd, &p);
+            *pt = p;
+            g_mouseShown = true;
+            if (!g_loggedMouseCursor) {
+                LOG_INPUT("mode classique : curseur des menus deplace par la vraie souris");
+                g_loggedMouseCursor = true;
+            }
+            return TRUE;
+        }
+        if (g_mouseShown) {
+            g_mouseShown = false;
+            g_mouseX = g_mouseY = -1; // repartira du point visé par la manette
+        }
         if (g_onScreen && hwnd) {
             POINT p = g_client;
             ClientToScreen(hwnd, &p);
@@ -136,6 +177,20 @@ void SetPointerButton(bool left, bool down)
                   client.y);
         ++g_loggedClicks;
     }
+}
+
+bool GetMouseCursor(float& u, float& v)
+{
+    HWND hwnd = render::GameWindow();
+    RECT client{};
+    if (!hwnd || !GetClientRect(hwnd, &client) || client.right <= 0 || client.bottom <= 0)
+        return false;
+    std::lock_guard lock(g_mutex);
+    if (!g_mouseShown || g_mouseX < 0 || !ClassicMode())
+        return false;
+    u = g_mouseX / client.right;
+    v = g_mouseY / client.bottom;
+    return true;
 }
 
 void ScrollPointer(int notches)

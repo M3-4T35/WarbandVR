@@ -13,6 +13,8 @@
 #include "render/d3d9_hook.h"
 #include "render/frame_share.h"
 #include "render/game_window.h"
+#include "input/dinput_hook.h"
+#include "input/pointer.h"
 #include "util/config.h"
 #include "util/log.h"
 #include "xr/xr_hands.h"
@@ -236,6 +238,9 @@ private:
     bool cursorFailed_ = false;
     bool eyesLogged_ = false;
     bool hasAudioGuid_ = false;
+    PFN_xrGetAudioOutputDeviceGuidOculus getAudioGuid_ = nullptr; // trouvée une fois
+    bool audioGuidLooked_ = false;
+    float predictionLogged_ = 0; // prédiction de la tête en plus, écrite dans le log
     void UpdateAudio();
     // Cadence du jeu calée sur le casque (rendu alterné : 2 images par rafraîchissement)
     void UpdatePacing(XrDuration period, bool stereo);
@@ -634,8 +639,13 @@ void XrApp::FinishCopies(bool wait)
     if (hr == S_FALSE && (wait || ++pendingFrames_ > 3)) {
         Phase p("attente fin de copie D3D11");
         const ULONGLONG deadline = GetTickCount64() + 200;
-        while ((hr = context_->GetData(copyDone_, nullptr, 0, 0)) == S_FALSE && GetTickCount64() < deadline)
-            YieldProcessor();
+        const bool yield = config::GetBool(config::Id::CopyWaitYield);
+        while ((hr = context_->GetData(copyDone_, nullptr, 0, 0)) == S_FALSE && GetTickCount64() < deadline) {
+            if (yield)
+                SwitchToThread(); // laisse le processeur aux threads du jeu
+            else
+                YieldProcessor();
+        }
         if (hr != S_OK && !copyWarned_) {
             LOG_XR("ALERTE : copie D3D11 non terminee (0x%08lX)", static_cast<unsigned long>(hr));
             copyWarned_ = true;
@@ -656,10 +666,13 @@ void XrApp::UpdateAudio()
         return; // FMOD pas encore chargé
     wchar_t id[XR_MAX_AUDIO_DEVICE_STR_SIZE_OCULUS]{};
     if (hasAudioGuid_ && instance_ != XR_NULL_HANDLE) {
-        PFN_xrGetAudioOutputDeviceGuidOculus get = nullptr;
-        if (XR_SUCCEEDED(xrGetInstanceProcAddr(instance_, "xrGetAudioOutputDeviceGuidOculus",
-                                               reinterpret_cast<PFN_xrVoidFunction*>(&get))) &&
-            get && XR_FAILED(get(instance_, id)))
+        if (!audioGuidLooked_) {
+            audioGuidLooked_ = true;
+            if (XR_FAILED(xrGetInstanceProcAddr(instance_, "xrGetAudioOutputDeviceGuidOculus",
+                                                reinterpret_cast<PFN_xrVoidFunction*>(&getAudioGuid_))))
+                getAudioGuid_ = nullptr;
+        }
+        if (getAudioGuid_ && XR_FAILED(getAudioGuid_(instance_, id)))
             id[0] = 0;
     }
     engine::SetHeadsetAudioDevice(id);
@@ -1001,7 +1014,31 @@ void XrApp::RenderFrame()
                            XR_SUCCEEDED(xrLocateViews(session_, &vli, &vs, 2, &viewCount, eyeViews)) &&
                            viewCount == 2 && (vs.viewStateFlags & needed) == needed;
     if (eyesValid) {
-        PublishHead(&loc.pose, eyeViews);
+        // Pose donnée au jeu : prédite plus loin si demandé (son image s'affiche plus tard que cette
+        // frame). Les manettes de cette frame gardent la pose de son affichage (loc, eyeViews).
+        const float extraMs = config::Get(config::Id::HeadPredictionMs);
+        XrSpaceLocation gameLoc = loc;
+        XrView gameViews[2] = {eyeViews[0], eyeViews[1]};
+        if (extraMs > 0) {
+            XrViewLocateInfo gvli = vli;
+            gvli.displayTime = fs.predictedDisplayTime + static_cast<XrTime>(extraMs * 1e6f);
+            XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
+            XrViewState gvs{XR_TYPE_VIEW_STATE};
+            XrView gv[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+            uint32_t n = 0;
+            if (XR_SUCCEEDED(xrLocateSpace(viewSpace_, localSpace_, gvli.displayTime, &l)) &&
+                (l.locationFlags & needed) == needed &&
+                XR_SUCCEEDED(xrLocateViews(session_, &gvli, &gvs, 2, &n, gv)) && n == 2 &&
+                (gvs.viewStateFlags & needed) == needed) {
+                gameLoc = l;
+                gameViews[0] = gv[0], gameViews[1] = gv[1];
+            }
+            if (extraMs != predictionLogged_) {
+                LOG_XR("prediction de la tete pour le jeu : +%.1f ms", extraMs);
+                predictionLogged_ = extraMs;
+            }
+        }
+        PublishHead(&gameLoc.pose, gameViews);
         if (!eyesLogged_) {
             constexpr float kDeg = 57.29578f;
             const float dx = eyeViews[1].pose.position.x - eyeViews[0].pose.position.x;
@@ -1165,6 +1202,11 @@ void XrApp::RenderFrame()
         layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&radialLayer);
     if (controls_.TakeRecenterRequest())
         Recenter(fs.predictedDisplayTime);
+    // Mode classique : curseur des menus déplacé par la vraie souris, sur l'écran virtuel ou la carte
+    float mouseU = 0, mouseV = 0;
+    const bool mouseCursor = pointerScreen && input::GetMouseCursor(mouseU, mouseV);
+    if (mouseCursor)
+        hit = {(mouseU - 0.5f) * screen.width, (0.5f - mouseV) * screen.height, -screen.distance};
     float kbU = 0, kbV = 0;
     const bool onKeyboard = screen.keyboard && controls_.KeyboardHover(kbU, kbV);
     if (screen.keyboard)
@@ -1199,7 +1241,7 @@ void XrApp::RenderFrame()
             layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
         else if (hudInHands)
             layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hud);
-        if ((pointing || onKeyboard) && EnsureCursor()) {
+        if ((pointing || onKeyboard || mouseCursor) && EnsureCursor()) {
             cursor.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             cursor.space = localSpace_;
             cursor.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -1288,6 +1330,8 @@ void XrApp::Shutdown()
     localSpace_ = XR_NULL_HANDLE;
     session_ = XR_NULL_HANDLE;
     instance_ = XR_NULL_HANDLE;
+    getAudioGuid_ = nullptr; // propre à l'instance
+    audioGuidLooked_ = false;
     if (copyDone_)
         copyDone_->Release();
     if (context_)
@@ -1342,11 +1386,13 @@ void XrApp::Run()
                 LOG_XR("reglages recharges (warband_vr.ini)");
             }
         }
+        render::MaintainCursorConfine(config::GetBool(config::Id::MouseTurning), input::ClassicMode());
         if (running_)
             RenderFrame();
         else
             Sleep(50);
     }
+    render::ReleaseCursorConfine();
     if (running_)
         xrEndSession(session_);
     LOG_XR("fin de la session OpenXR");

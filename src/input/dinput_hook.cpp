@@ -1,4 +1,5 @@
 #include "input/dinput_hook.h"
+#include "util/config.h"
 #include "util/hook.h"
 #include "util/log.h"
 
@@ -7,6 +8,8 @@
 #include <dinput.h>
 #include <MinHook.h>
 
+#include <atomic>
+#include <cstdlib>
 #include <cstdio>
 #include <deque>
 #include <mutex>
@@ -48,6 +51,14 @@ bool g_keys[256]{};                 // touches injectées tenues (codes DIK)
 // l'interface), comme une vraie souris qui alimente les deux : mouvement et molette sont
 // donc injectés dans chacune, indépendamment
 LONG g_stateDx = 0, g_stateDy = 0, g_stateDz = 0; // non encore lus par GetDeviceState
+// Vraie souris (avant nos injections), lue par état : mouvement non encore consommé
+LONG g_realDx = 0, g_realDy = 0;
+// Vraie souris lue en événements (interface, menus) : curseur du mode classique
+LONG g_realCursorDx = 0, g_realCursorDy = 0;
+// Dernière activité de la vraie souris / du vrai clavier, et des manettes (GetTickCount64)
+std::atomic<ULONGLONG> g_realInputMs{0}, g_controllerMs{0};
+// Dernière vraie entrée vue (diagnostic, sous g_mutex) : source, mouvement, boutons
+char g_realWhy[96] = "";
 std::unordered_map<void*, Device> g_devices;
 DWORD g_sequence = 0x40000000;      // numéros de séquence propres, loin de ceux du système
 bool g_loggedMouse = false;
@@ -92,10 +103,22 @@ void Append(std::deque<Event>& events, DWORD cbObjectData, LPDIDEVICEOBJECTDATA 
     }
 }
 
+// Profondeur d'appel des hooks de lecture sur ce thread
+thread_local int t_depth = 0;
+struct DepthGuard {
+    DepthGuard() { ++t_depth; }
+    ~DepthGuard() { --t_depth; }
+};
+
 template <int V>
 HRESULT STDMETHODCALLTYPE HkGetDeviceData(void* self, DWORD cbObjectData, LPDIDEVICEOBJECTDATA rgdod, LPDWORD inOut,
                                           DWORD flags)
 {
+    // Appel imbriqué (interface W qui passe par l'implémentation A, les deux détournées) : seul
+    // l'appel extérieur traite, sinon nos injections seraient vues comme la vraie souris
+    if (t_depth > 0)
+        return g_getDeviceData[V](self, cbObjectData, rgdod, inOut, flags);
+    DepthGuard guard;
     const DWORD capacity = inOut ? *inOut : 0;
     const HRESULT hr = g_getDeviceData[V](self, cbObjectData, rgdod, inOut, flags);
     if (FAILED(hr) || !rgdod || !inOut || (flags & DIGDD_PEEK) || cbObjectData < sizeof(DIDEVICEOBJECTDATA_DX3))
@@ -104,6 +127,29 @@ HRESULT STDMETHODCALLTYPE HkGetDeviceData(void* self, DWORD cbObjectData, LPDIDE
     std::lock_guard lock(g_mutex);
     switch (DeviceType(self)) {
     case Device::Mouse:
+        // Événements de la vraie souris (avant les nôtres) : curseur des menus du mode classique
+        {
+            LONG moved = 0;
+            bool button = false;
+            for (DWORD i = 0; i < *inOut; ++i) {
+                const auto* d = reinterpret_cast<const DIDEVICEOBJECTDATA*>(reinterpret_cast<const BYTE*>(rgdod) +
+                                                                            i * cbObjectData);
+                const LONG v = static_cast<LONG>(d->dwData);
+                if (d->dwOfs == DIMOFS_X)
+                    g_realCursorDx += v, moved += std::abs(v);
+                else if (d->dwOfs == DIMOFS_Y)
+                    g_realCursorDy += v, moved += std::abs(v);
+                else if ((d->dwOfs == DIMOFS_BUTTON0 || d->dwOfs == DIMOFS_BUTTON1) && (d->dwData & 0x80) &&
+                         !g_buttons[d->dwOfs - DIMOFS_BUTTON0])
+                    button = true;
+            }
+            if (moved >= 4 || button)
+            {
+                g_realInputMs = GetTickCount64();
+                snprintf(g_realWhy, sizeof(g_realWhy), "souris (evenements) : mouvement %ld, bouton %d", moved,
+                         button ? 1 : 0);
+            }
+        }
         if (!g_mouseEvents.empty() && !g_loggedMouse) {
             LOG_INPUT("evenements injectes dans la souris DirectInput");
             g_loggedMouse = true;
@@ -111,6 +157,16 @@ HRESULT STDMETHODCALLTYPE HkGetDeviceData(void* self, DWORD cbObjectData, LPDIDE
         Append(g_mouseEvents, cbObjectData, rgdod, inOut, capacity);
         break;
     case Device::Keyboard:
+        // Vraie touche appuyée (nos événements sont ajoutés après) : mode classique
+        for (DWORD i = 0; i < *inOut; ++i)
+            if (reinterpret_cast<const DIDEVICEOBJECTDATA*>(reinterpret_cast<const BYTE*>(rgdod) + i * cbObjectData)
+                    ->dwData & 0x80) {
+                g_realInputMs = GetTickCount64();
+                snprintf(g_realWhy, sizeof(g_realWhy), "clavier (evenements) : touche 0x%02lX",
+                         static_cast<unsigned long>(reinterpret_cast<const DIDEVICEOBJECTDATA*>(
+                             reinterpret_cast<const BYTE*>(rgdod) + i * cbObjectData)->dwOfs));
+                break;
+            }
         if (!g_keyEvents.empty() && !g_loggedKeyboard) {
             LOG_INPUT("evenements injectes dans le clavier DirectInput (lecture tamponnee)");
             g_loggedKeyboard = true;
@@ -126,6 +182,9 @@ HRESULT STDMETHODCALLTYPE HkGetDeviceData(void* self, DWORD cbObjectData, LPDIDE
 template <int V>
 HRESULT STDMETHODCALLTYPE HkGetDeviceState(void* self, DWORD cbData, LPVOID data)
 {
+    if (t_depth > 0) // appel imbriqué : voir HkGetDeviceData
+        return g_getDeviceState[V](self, cbData, data);
+    DepthGuard guard;
     const HRESULT hr = g_getDeviceState[V](self, cbData, data);
     if (FAILED(hr) || !data)
         return hr;
@@ -133,6 +192,16 @@ HRESULT STDMETHODCALLTYPE HkGetDeviceState(void* self, DWORD cbData, LPVOID data
     const Device type = DeviceType(self);
     if (type == Device::Mouse && cbData >= sizeof(DIMOUSESTATE)) {
         auto* state = static_cast<DIMOUSESTATE*>(data);
+        g_realDx += state->lX;
+        g_realDy += state->lY;
+        // Vraie souris utilisée (mouvement franc ou bouton) : mode classique (voir ClassicMode)
+        if (std::abs(state->lX) + std::abs(state->lY) >= 4 || ((state->rgbButtons[0] & 0x80) && !g_buttons[0]) ||
+            ((state->rgbButtons[1] & 0x80) && !g_buttons[1]))
+        {
+            g_realInputMs = GetTickCount64();
+            snprintf(g_realWhy, sizeof(g_realWhy), "souris (etat) : %ld,%ld boutons %02X %02X", state->lX, state->lY,
+                     state->rgbButtons[0], state->rgbButtons[1]);
+        }
         for (int b = 0; b < 2; ++b)
             if (g_buttons[b])
                 state->rgbButtons[b] |= 0x80;
@@ -142,6 +211,12 @@ HRESULT STDMETHODCALLTYPE HkGetDeviceState(void* self, DWORD cbData, LPVOID data
         g_stateDx = g_stateDy = g_stateDz = 0;
     } else if (type == Device::Keyboard && cbData >= 256) {
         auto* keys = static_cast<BYTE*>(data);
+        for (int k = 0; k < 256; ++k)
+            if ((keys[k] & 0x80) && !g_keys[k]) { // vraie touche (pas une des nôtres)
+                g_realInputMs = GetTickCount64();
+                snprintf(g_realWhy, sizeof(g_realWhy), "clavier (etat) : touche 0x%02X", k);
+                break;
+            }
         bool any = false;
         for (int k = 0; k < 256; ++k)
             if (g_keys[k]) {
@@ -274,6 +349,43 @@ void InjectMouseMove(int dx, int dy)
         g_mouseEvents.push_back({static_cast<DWORD>(DIMOFS_X), static_cast<DWORD>(dx)});
     if (dy)
         g_mouseEvents.push_back({static_cast<DWORD>(DIMOFS_Y), static_cast<DWORD>(dy)});
+}
+
+void NoteControllerActivity()
+{
+    g_controllerMs = GetTickCount64();
+}
+
+bool ClassicMode()
+{
+    const bool classic = config::GetBool(config::Id::MouseTurning) && g_realInputMs > g_controllerMs + 300;
+    static std::atomic<int> logged{-1};
+    if (logged.exchange(classic ? 1 : 0) != (classic ? 1 : 0)) {
+        char why[96];
+        {
+            std::lock_guard lock(g_mutex);
+            memcpy(why, g_realWhy, sizeof(why));
+        }
+        if (classic)
+            LOG_INPUT("commandes : souris et clavier (mode classique : animations et coups du jeu) - %s", why);
+        else
+            LOG_INPUT("commandes : manettes VR");
+    }
+    return classic;
+}
+
+void TakeRealCursorMotion(int& dx, int& dy)
+{
+    std::lock_guard lock(g_mutex);
+    dx = g_realCursorDx, dy = g_realCursorDy;
+    g_realCursorDx = g_realCursorDy = 0;
+}
+
+void TakeRealMouseMotion(int& dx, int& dy)
+{
+    std::lock_guard lock(g_mutex);
+    dx = g_realDx, dy = g_realDy;
+    g_realDx = g_realDy = 0;
 }
 
 void InjectKey(int dik, bool down)

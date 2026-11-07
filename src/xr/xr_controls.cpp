@@ -451,6 +451,9 @@ void XrControls::UpdateMenu(XrSession session, XrSpace space, XrTime time, bool 
             }
         }
         selectDown_[h] = select[h];
+        // Gâchette, bouton secondaire ou molette d'une manette : fin du mode classique (souris)
+        if (select[h] || secondary[h] || std::fabs(scroll[h]) > 0.5f)
+            input::NoteControllerActivity();
     }
 
     // Poses de visée des deux mains (pointeur et affichage des manettes)
@@ -995,7 +998,17 @@ void XrControls::UpdateCombat(XrSession session, XrSpace space, XrTime time, con
     }
     const bool useTrigger = triggerHeld_ || (bow && attackButton);
     bool swingHeld = false;
-    if (bow) {
+    // Mode classique (souris et clavier) : ni geste, ni arc VR, ni prise à deux mains ; les coups
+    // sont ceux de la vraie souris
+    const bool classic = input::ClassicMode();
+    if (classic) {
+        drawing_ = false;
+        if (swing_ != Swing::Idle) {
+            swing_ = Swing::Idle;
+            SetSwingBusy(false);
+        }
+        SetBladeSpeed(0);
+    } else if (bow) {
         SetBladeSpeed(0);
         if (swing_ != Swing::Idle) {
             swing_ = Swing::Idle;
@@ -1022,7 +1035,7 @@ void XrControls::UpdateCombat(XrSession session, XrSpace space, XrTime time, con
     }
     useTriggerDown_ = useTrigger;
     // Armes de mêlée : gâchette droite tenue = arme tenue à deux mains (axe des deux mains)
-    const bool twoHand = !bow && !IsTriggerAttackMode() && triggerHeld_;
+    const bool twoHand = !classic && !bow && !IsTriggerAttackMode() && triggerHeld_;
     if (twoHand != IsTwoHandGrip())
         LOG_XR("gachette droite : prise a deux mains %s", twoHand ? "oui" : "non");
     SetTwoHandGrip(twoHand);
@@ -1106,6 +1119,13 @@ void XrControls::UpdateCombat(XrSession session, XrSpace space, XrTime time, con
         LOG_XR("changer d'arme (molette)");
     }
     weaponDown_ = weapon;
+
+    // Une commande des manettes (bouton, gâchette, stick) : retour aux commandes VR
+    if (attackButton || triggerHeld_ || block || aimMode || ordersButton || view || weapon || shield ||
+        GetFloat(session, use_, XR_NULL_PATH) > kActionThreshold || GetBool(session, tabMenu_, XR_NULL_PATH) ||
+        std::fabs(move.x) > kMoveThreshold || std::fabs(move.y) > kMoveThreshold || std::fabs(turn.x) > 0.5f ||
+        std::fabs(turn.y) > 0.5f)
+        input::NoteControllerActivity();
 
     if (!loggedCombat_ && (attack || block || std::fabs(move.x) > kMoveThreshold || std::fabs(move.y) > kMoveThreshold)) {
         LOG_XR("premiere commande de combat (attaque %d, blocage %d, deplacement %.1f %.1f)", attack, block, move.x,

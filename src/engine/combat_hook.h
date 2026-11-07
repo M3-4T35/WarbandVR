@@ -12,6 +12,9 @@ void RemoveCombatHook();
 // Thread de jeu, à chaque frame : lit l'arme tenue par le joueur (type itp_type_*) et en
 // déduit les modes de combat (arc...). Sans effet hors mission.
 void UpdatePlayerWeapon();
+// Thread de jeu : la carte du monde est affichée, la prochaine mission est une nouvelle apparition
+// (l'agent du joueur garde souvent la même adresse d'une mission à l'autre)
+void NoteMapShown();
 
 // Les mains du joueur gardent l'orientation de l'animation du jeu : arme à distance (arc,
 // arbalète, armes à feu, de jet) en visée, tir ou rechargement, et 1 s après. Tout thread.

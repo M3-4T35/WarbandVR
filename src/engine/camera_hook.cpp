@@ -16,6 +16,7 @@
 #include "render/d3d9_hook.h"
 #include "render/frame_profile.h"
 #include "render/frame_share.h"
+#include "render/game_window.h"
 #include "render/ui_redirect.h"
 #include "util/config.h"
 #include "util/log.h"
@@ -79,6 +80,7 @@ void __fastcall HkMapUpdateCamera(void* window, float dt)
     g_mapUpdateCamera(window, dt);
     g_mapWindow = static_cast<char*>(window);
     g_mapFrameMs = GetTickCount64();
+    NoteMapShown(); // prochaine mission : vérifier de nouveau la vue 1re personne
 }
 
 // Contexte de la scène de la carte, carte affichée et réglage actif
@@ -335,8 +337,31 @@ bool g_bodyActive = false;
 float g_bodyYaw = 0;                    // cap du corps (angle du vecteur avant, monde Z haut)
 float g_kYaw = -0.003f, g_kPitch = -0.003f; // radians par unité de souris (mesurés)
 int g_lastDx = 0, g_lastDy = 0;         // mouvement injecté à la frame précédente
+// Vraie souris depuis la dernière correction de visée (le jeu l'a déjà appliquée à sa caméra) :
+// comptée dans la mesure du rapport souris -> angle
+int g_realSinceAimDx = 0, g_realSinceAimDy = 0;
 float g_lastGameYaw = 0, g_lastGamePitch = 0;
 bool g_loggedAim = false;
+// Mode clavier souris : hauteur de la vue ajoutée par la souris (radians, positif = vers le haut),
+// autour de l'axe horizontal du regard. Rendu seulement : la pose déclarée au casque ne change pas
+// (comme la rotation du corps). Remise à 0 hors mode classique.
+std::atomic<float> g_mousePitch{0};
+constexpr float kMousePitchMax = 1.2f; // ~70°
+
+// Orientation de la tête (espace LOCAL) relevée / baissée de g_mousePitch : rotation autour de l'axe
+// droit horizontal de la tête (lacet seul), pour ne pas créer de roulis quand la tête est tournée
+Quat ApplyMousePitch(const Quat& q)
+{
+    const float pitch = g_mousePitch.load(std::memory_order_relaxed);
+    if (pitch == 0)
+        return q;
+    // Avant de la tête : q * (0, 0, -1)
+    const float fx = -2 * (q.x * q.z + q.y * q.w), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+    const float yaw = std::atan2(-fx, -fz);
+    const Quat y{0, std::sin(yaw / 2), 0, std::cos(yaw / 2)};
+    const Quat p{std::sin(pitch / 2), 0, 0, std::cos(pitch / 2)};
+    return Mul(Mul(Mul(y, p), Conj(y)), q);
+}
 std::mutex g_bodyMutex;
 float g_bodyBackX = 0, g_bodyBackY = 0;
 bool g_haveBody = false;
@@ -371,8 +396,11 @@ void AimAtHand(const rgl::Transform& game, float bx, float by)
     const float gameYaw = std::atan2(fwd.y, fwd.x);
     const float gamePitch = std::asin(std::clamp(fwd.z, -1.0f, 1.0f));
 
-    Calibrate(g_kYaw, g_lastDx, WrapAngle(gameYaw - g_lastGameYaw));
-    Calibrate(g_kPitch, g_lastDy, gamePitch - g_lastGamePitch);
+    const int realDx = g_realSinceAimDx, realDy = g_realSinceAimDy;
+    g_realSinceAimDx = g_realSinceAimDy = 0;
+    Calibrate(g_kYaw, g_lastDx + realDx, WrapAngle(gameYaw - g_lastGameYaw));
+    if (realDy == 0) // la vraie souris peut buter sur la limite de hauteur du jeu : mesure fausse
+        Calibrate(g_kPitch, g_lastDy, gamePitch - g_lastGamePitch);
     g_lastDx = g_lastDy = 0;
     g_lastGameYaw = gameYaw, g_lastGamePitch = gamePitch;
 
@@ -382,7 +410,8 @@ void AimAtHand(const rgl::Transform& game, float bx, float by)
     // (main droite vers main gauche) ; sinon selon la source choisie (clic du stick gauche) : regard (centre de la
     // vue), main gauche ou main droite
     float dx, dy, dz;
-    const bool bow = xr::IsBowMode();
+    const bool classic = input::ClassicMode(); // souris et clavier : visée au regard
+    const bool bow = !classic && xr::IsBowMode();
     if (bow && xr::IsBowAiming() && hands[0].valid && hands[1].valid) {
         dx = hands[0].px - hands[1].px, dy = hands[0].py - hands[1].py, dz = hands[0].pz - hands[1].pz;
         const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -391,12 +420,13 @@ void AimAtHand(const rgl::Transform& game, float bx, float by)
         dx /= len, dy /= len, dz /= len;
     } else {
         float x, y, z, w;
-        const xr::AimSource source = xr::GetAimSource();
+        const xr::AimSource source = classic ? xr::AimSource::Head : xr::GetAimSource();
         if (source == xr::AimSource::Head) {
             xr::HeadPose head;
             if (!xr::GetHeadPose(head))
                 return;
-            x = head.qx, y = head.qy, z = head.qz, w = head.qw;
+            const Quat q = ApplyMousePitch({head.qx, head.qy, head.qz, head.qw});
+            x = q.x, y = q.y, z = q.z, w = q.w;
         } else {
             const xr::HandPose& aim = hands[source == xr::AimSource::LeftHand ? 0 : 1];
             if (!aim.aimValid)
@@ -452,6 +482,7 @@ void PrepareEye(rgl::Camera& cam, const rgl::Transform& game, const xr::HeadPose
         renderQ = yawPitch;
         declaredQ = mode == kRollCompositor ? yawPitch : Mul(yawPitch, Conj(roll));
     }
+    renderQ = ApplyMousePitch(renderQ); // mode clavier souris : hauteur de la vue à la souris
     xr::HeadPose renderHead = head;
     renderHead.qx = renderQ.x, renderHead.qy = renderQ.y, renderHead.qz = renderQ.z, renderHead.qw = renderQ.w;
 
@@ -618,6 +649,15 @@ uintptr_t __fastcall HkSceneRender(void* scene, rgl::RenderContext* ctx, bool ar
         configRoll = config::GetInt(config::Id::RollMode);
         g_rollMode = configRoll;
     }
+    // Vraie souris lue par le jeu pour cette image (déjà appliquée à sa caméra)
+    int realDx = 0, realDy = 0;
+    if (ctx && IsMainScene(ctx)) {
+        input::TakeRealMouseMotion(realDx, realDy);
+        // Réglage expérimental désactivé : vraie souris ignorée, calibration de la visée comme
+        // avant (sur le Frame, des mouvements de souris parasites faussaient la calibration)
+        if (!config::GetBool(config::Id::MouseTurning))
+            realDx = realDy = 0;
+    }
     xr::HeadPose head;
     // Carte du monde immersive : en stéréo bien que le curseur soit affiché
     const bool map = ctx && IsMainScene(ctx) && IsMapContext(ctx);
@@ -650,11 +690,29 @@ uintptr_t __fastcall HkSceneRender(void* scene, rgl::RenderContext* ctx, bool ar
     rgl::Camera& cam = ctx->camera;
     const rgl::Transform game = cam.transform;
 
-    // Cap du corps : initialisé sur celui du jeu, puis tourné au stick
+    // Cap du corps : initialisé sur celui du jeu, puis tourné au stick et à la souris
     if (!g_bodyActive) {
         g_bodyYaw = std::atan2(-game.u.y, -game.u.x);
         g_bodyActive = true;
         g_lastDx = g_lastDy = 0;
+        g_realSinceAimDx = g_realSinceAimDy = 0;
+        realDx = realDy = 0;
+    }
+    g_realSinceAimDx += realDx, g_realSinceAimDy += realDy;
+    // Rotation à la souris : le corps tourne de ce que la souris a fait tourner à la caméra du jeu
+    // (vitesse 1), la visée reste ainsi sur le regard. La hauteur reste celle de la tête.
+    if (config::GetBool(config::Id::MouseTurning)) {
+        render::RequestCursorConfine(); // combat : curseur gardé dans la partie visible du jeu
+        if (realDx)
+            g_bodyYaw += g_kYaw * realDx * config::Get(config::Id::MouseTurnSpeed);
+    }
+    // Mode clavier souris : la souris monte / descend aussi la vue (même rapport que le jeu)
+    if (input::ClassicMode()) {
+        if (realDy)
+            g_mousePitch = std::clamp(g_mousePitch + g_kPitch * realDy * config::Get(config::Id::MouseTurnSpeed),
+                                      -kMousePitchMax, kMousePitchMax);
+    } else {
+        g_mousePitch = 0;
     }
     g_bodyYaw = WrapAngle(g_bodyYaw + xr::TakeTurn());
     const float bx = -std::cos(g_bodyYaw), by = -std::sin(g_bodyYaw);
@@ -837,8 +895,15 @@ bool Hook(void* target, void* detour, void** original, const char* name)
 void EndContextFrame(bool force)
 {
     FlushToken();
+    const ULONGLONG now = GetTickCount64();
+    // Rien à écrire avant 2 s depuis la dernière ligne : pas de comparaison (chaque image)
+    if (g_frameContexts.empty() || (!force && now - g_lastContextsLogMs < 2000)) {
+        g_frameContexts.clear();
+        return;
+    }
     // Structure de l'image sans les numéros de paire (qui changent à chaque image)
     std::string structure;
+    structure.reserve(g_frameContexts.size());
     for (size_t i = 0; i < g_frameContexts.size(); ++i) {
         if (g_frameContexts.compare(i, 7, "(paire ") == 0) {
             const size_t comma = g_frameContexts.find(',', i);
@@ -850,9 +915,7 @@ void EndContextFrame(bool force)
         }
         structure += g_frameContexts[i];
     }
-    const ULONGLONG now = GetTickCount64();
-    if (!g_frameContexts.empty() &&
-        (force || (structure != g_lastContexts && now - g_lastContextsLogMs >= 2000))) {
+    if (force || structure != g_lastContexts) {
         LOG_ENGINE("contextes de l'image : %s", g_frameContexts.c_str());
         g_lastContexts = structure;
         g_lastContextsLogMs = now;

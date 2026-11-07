@@ -221,6 +221,49 @@ const Definition kDefs[kCount] = {
       "En stereo, toutes les 15 s (10 fois au plus), enregistre l'oeil gauche, l'oeil droit et l'interface d'une "
       "meme paire en PNG dans le dossier warbandVRlog, et liste les contextes rendus dans le log. Comme F11. Le jeu se fige "
       "quelques secondes pendant chaque capture."}},
+    {"Advanced", "head_prediction_ms", kAdvanced,
+     {"Experimental: extra head prediction (ms)", "Experimental : prediction de la tete en plus (ms)"},
+     Kind::Float, 0.0f, 0.0f, 50.0f, kNone,
+     {"The game renders from the head pose predicted this much later than the next headset frame, closer to "
+      "when its image is really shown: less correction (smearing, wobble) by the headset. Too high: the view "
+      "overshoots when turning the head. 0 = as before. Try 5 to 15.",
+      "Le jeu rend depuis la pose de la tete predite autant plus tard que la prochaine frame du casque, plus "
+      "pres du moment ou son image est vraiment affichee : moins de correction (trainees, flottement) par le "
+      "casque. Trop haut : la vue depasse quand on tourne la tete. 0 = comme avant. Essayer 5 a 15."}},
+    {"Advanced", "light_gpu_sync", kAdvanced,
+     {"Experimental: lighter GPU synchronization", "Experimental : synchronisation GPU allegee"}, Kind::Bool, 0, 0,
+     1, kNone,
+     {"Checks whether the copies for the headset are finished without forcing the game's GPU commands to be "
+      "sent early (Present sends them anyway). May save a little GPU and CPU time; may add one frame of delay "
+      "on some drivers.",
+      "Verifie si les copies pour le casque sont finies sans forcer l'envoi anticipe des commandes GPU du jeu "
+      "(le Present les envoie de toute facon). Peut faire gagner un peu de temps GPU et processeur ; peut "
+      "ajouter une image de retard avec certains pilotes."}},
+    {"Advanced", "copy_wait_yield", kAdvanced,
+     {"Experimental: free the CPU while waiting for copies",
+      "Experimental : liberer le processeur pendant l'attente des copies"},
+     Kind::Bool, 0, 0, 1, kNone,
+     {"When the headset thread has to wait for a GPU copy, it gives its CPU time to other threads (the game) "
+      "instead of spinning. Useful on CPUs with few cores; the wait may end slightly later.",
+      "Quand le thread du casque doit attendre une copie GPU, il laisse son temps processeur aux autres threads "
+      "(le jeu) au lieu de tourner a vide. Utile avec peu de coeurs ; l'attente peut finir un peu plus tard."}},
+    {"Advanced", "mouse_turning", kAdvanced, {"Experimental: keyboard + mouse + VR headset mode",
+      "Experimental : mode clavier souris + casque VR"},
+     Kind::Bool, 0, 0, 1, kNone,
+     {"Moving the mouse left / right turns the body, as the right stick does (no need to turn around "
+      "physically). As soon as the mouse or keyboard is used, the game plays as without VR (game animations and "
+      "attacks, aim at the gaze); a controller button or stick switches back to VR controls. The mouse "
+      "moves the cursor in menus (shown on the virtual screen); the cursor stays inside the game window. Caused stutter on the Steam Frame (standalone).",
+      "Bouger la souris a gauche / a droite tourne le corps, comme le stick droit (inutile de se retourner "
+      "physiquement). Des que la souris ou le clavier sert, le jeu se joue comme sans VR (animations et coups du "
+      "jeu, visee au regard) ; un bouton ou un stick des manettes revient aux commandes VR. Le curseur reste dans "
+      "la fenetre du jeu et la souris deplace le curseur des menus (affiche sur l'ecran virtuel). A provoque des saccades sur le Steam Frame (autonome)."}},
+    {"Advanced", "mouse_turn_speed", kAdvanced,
+     {"Experimental: keyboard + mouse mode: turning speed",
+      "Experimental : mode clavier souris : vitesse de rotation"},
+     Kind::Float, 1.0f, 0.2f, 5.0f, kNone,
+     {"1 = the game's mouse sensitivity. Higher: the body turns faster for the same mouse movement.",
+      "1 = sensibilite de la souris du jeu. Plus haut : le corps tourne plus vite pour un meme mouvement."}},
 };
 
 std::atomic<float> g_values[kCount];
@@ -257,8 +300,15 @@ struct PresetValue {
     float value;
 };
 // Validé au casque sur le Steam Frame autonome (Proton, Adreno 750, 72 Hz), graphismes du jeu au
-// minimum : vraie stéréo à 72 paires/s avec ~28 % de pixels en moins
-constexpr PresetValue kSteamFrameValues[] = {{Id::RenderScale, 0.85f}};
+// minimum : vraie stéréo à 72 paires/s avec ~28 % de pixels en moins. Optimisations (synchro GPU
+// allégée, attente de copie qui libère le processeur, prédiction de la tête 10 ms) : testées au
+// siège 100 contre 100 le 2026-11-07, sans perte (moins de paires sautées).
+constexpr PresetValue kSteamFrameValues[] = {
+    {Id::RenderScale, 0.85f},
+    {Id::LightGpuSync, 1.0f},
+    {Id::CopyWaitYield, 1.0f},
+    {Id::HeadPredictionMs, 10.0f},
+};
 
 struct BuiltinPreset {
     Text name;

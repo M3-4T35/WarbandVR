@@ -101,6 +101,74 @@ bool BringGameToFront()
     return ok;
 }
 
+namespace {
+std::atomic<ULONGLONG> g_confineRequestMs{0};
+bool g_confined = false;
+ULONGLONG g_lastConfineMs = 0;
+RECT g_confineRect{};
+} // namespace
+
+void RequestCursorConfine()
+{
+    g_confineRequestMs = GetTickCount64();
+}
+
+void MaintainCursorConfine(bool enabled, bool always)
+{
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_lastConfineMs < 200)
+        return;
+    g_lastConfineMs = now;
+    HWND hwnd = g_window;
+    RECT rect{};
+    bool want = enabled && hwnd && IsWindow(hwnd) && (always || now - g_confineRequestMs < 500) &&
+                GetForegroundWindow() == GetAncestor(hwnd, GA_ROOT);
+    if (want) {
+        // Zone cliente en coordonnées écran ∩ zone de travail de l'écran (sans la barre des tâches,
+        // toujours au premier plan : un clic dessus faisait perdre le focus au jeu), réduite à
+        // son centre (le jeu recentre le curseur, seul le mouvement relatif compte)
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        POINT tl{client.left, client.top}, br{client.right, client.bottom};
+        ClientToScreen(hwnd, &tl);
+        ClientToScreen(hwnd, &br);
+        const RECT clientScreen{tl.x, tl.y, br.x, br.y};
+        MONITORINFO mi{sizeof(mi)};
+        want = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) &&
+               IntersectRect(&rect, &clientScreen, &mi.rcWork) && rect.right - rect.left > 64 &&
+               rect.bottom - rect.top > 64;
+        if (want) {
+            const LONG cx = (rect.left + rect.right) / 2, cy = (rect.top + rect.bottom) / 2;
+            const LONG hw = std::min<LONG>(100, (rect.right - rect.left) / 4);
+            const LONG hh = std::min<LONG>(100, (rect.bottom - rect.top) / 4);
+            rect = {cx - hw, cy - hh, cx + hw, cy + hh};
+        }
+    }
+    if (want) {
+        RECT current{};
+        GetClipCursor(&current);
+        if (!g_confined || !EqualRect(&current, &rect)) {
+            ClipCursor(&rect); // Windows le lève à chaque changement de focus : reposé ici
+            if (!g_confined || !EqualRect(&g_confineRect, &rect))
+                LOG_RENDER("curseur confine a la fenetre du jeu (%ld,%ld)-(%ld,%ld)", rect.left, rect.top,
+                           rect.right, rect.bottom);
+            g_confineRect = rect;
+            g_confined = true;
+        }
+    } else if (g_confined) {
+        ReleaseCursorConfine();
+    }
+}
+
+void ReleaseCursorConfine()
+{
+    if (!g_confined)
+        return;
+    ClipCursor(nullptr);
+    g_confined = false;
+    LOG_RENDER("curseur libere");
+}
+
 void RestoreGameWindow()
 {
     HWND hwnd = g_window;
