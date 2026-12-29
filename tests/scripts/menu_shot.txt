@@ -1,0 +1,4 @@
+# Capture du menu principal
+wait 40000
+shot
+wait 2000

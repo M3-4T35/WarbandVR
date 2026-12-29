@@ -35,6 +35,11 @@ void Init(HMODULE self)
     std::lock_guard lock(g_mutex);
     if (g_file)
         fclose(g_file);
+    // Le log de la session précédente est gardé : relancer le jeu ne doit pas effacer la trace d'un
+    // problème (échoue sans conséquence s'il n'y en a pas)
+    char previous[MAX_PATH]{};
+    snprintf(previous, MAX_PATH, "%swarband_vr.previous.log", g_dir);
+    MoveFileExA(g_path, previous, MOVEFILE_REPLACE_EXISTING);
     g_file = _fsopen(g_path, "w", _SH_DENYNO);
     if (g_file) {
         fprintf(g_file, "=== WarbandVR - session du %04u-%02u-%02u %02u:%02u:%02u ===\n", t.wYear, t.wMonth,

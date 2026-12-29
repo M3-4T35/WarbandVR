@@ -1,0 +1,20 @@
+# Grosse bataille personnalisee (curseurs Army Size au maximum) : cadence limitee par le processeur, dizaines d'ombres
+# de personnages par image ; joueur qui marche, tete qui balaie (smoke_test -Jitter -Fov, ou -Marks)
+# (ne jamais viser Multiplayer, juste au-dessus de Custom Battle : v = 0.505)
+wait 22000
+click 0.146 0.532
+wait 4000
+click 0.243 0.887
+wait 700
+click 0.888 0.887
+wait 700
+shot
+wait 1500
+click 0.415 0.960
+wait 16000
+hand gauche 0 0
+hand droite 0 20
+key 0x11 16000
+sweep 15 2000
+wait 14000
+sweep 0 0

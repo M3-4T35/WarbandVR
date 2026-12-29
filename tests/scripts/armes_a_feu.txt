@@ -1,0 +1,52 @@
+# Module a armes a feu (1860s Old America) : canon dans l'axe de visee, pour chaque arme du personnage. Bataille personnalisee, solo.
+#   smoke_test.ps1 -Vr -VrHz 72 -Views -Seconds 125 -Module "1860s Old America 1.5" -Script tests\scripts\armes_a_feu.txt -ExpectStereo -Name armes_a_feu
+# (ne jamais viser le bouton reseau, juste au-dessus de Custom Battle : v = 0.505)
+wait 24000
+click 0.146 0.532
+wait 4000
+shot
+wait 4500
+click 0.415 0.960
+wait 25000
+griptilt 40
+hand gauche 0 0 -0.02 -0.12 -0.50
+hand droite 0 0 0.12 -0.12 -0.35
+wait 1000
+log == arme 1
+view repos1
+down droite trigger
+wait 1800
+view vise1
+up droite trigger
+wait 600
+press droite a
+wait 1200
+log == arme 2
+view repos2
+down droite trigger
+wait 1800
+view vise2
+up droite trigger
+wait 600
+press droite a
+wait 1200
+log == arme 3
+view repos3
+down droite trigger
+wait 1800
+view vise3
+up droite trigger
+wait 600
+press droite a
+wait 1200
+log == arme 4
+view repos4
+down droite trigger
+wait 1800
+view vise4
+up droite trigger
+wait 600
+press droite a
+wait 1200
+wait 1500
+released

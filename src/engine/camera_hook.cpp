@@ -10,16 +10,20 @@
 // publie pour que le thread XR affiche l'image avec la bonne orientation.
 #include "engine/camera_hook.h"
 #include "engine/combat_hook.h"
+#include "engine/gun_grip.h"
 #include "engine/rgl.h"
 #include "engine/true_stereo.h"
 #include "input/dinput_hook.h"
 #include "render/d3d9_hook.h"
+#include "render/frame_cost.h"
 #include "render/frame_profile.h"
 #include "render/frame_share.h"
 #include "render/game_window.h"
+#include "render/msaa_resolve.h"
 #include "render/ui_redirect.h"
 #include "util/config.h"
 #include "util/log.h"
+#include "util/test_env.h"
 #include "util/pattern.h"
 #include "xr/xr_session.h"
 
@@ -28,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <utility>
 #include <mutex>
 #include <string>
 
@@ -70,28 +75,51 @@ void* g_mapUpdateCameraTarget = nullptr;
 constexpr size_t kMapSceneWidget = 0x70;     // mbMapWindow::m_sceneWidget
 constexpr size_t kMapCameraZoom = 0x2D0;     // mbMapWindow::m_cameraZoom (distance au point visé)
 constexpr size_t kWidgetRenderContext = 0x280; // rglSceneWidget::m_renderContext
-constexpr ULONGLONG kMapActiveMs = 250;
-std::atomic<char*> g_mapWindow{nullptr};
+// La carte est active tant que updateCamera est appelé : compté en rendus de sa scène, pas en temps
+// (un traitement long de la campagne entre les deux faisait clignoter l'écran virtuel). Relevé dans
+// updateCamera, sans relire la fenêtre ensuite : elle peut avoir été détruite.
+constexpr int kMapActiveRenders = 8;
+constexpr ULONGLONG kMapActiveMs = 3000;
+std::atomic<char*> g_mapWidget{nullptr};
+std::atomic<float> g_mapZoom{0};
+std::atomic<int> g_mapRenders{0};
 std::atomic<ULONGLONG> g_mapFrameMs{0};
 bool g_loggedMap = false;
+
+void PlaceMapInterfaceEarly(void* widget);
 
 void __fastcall HkMapUpdateCamera(void* window, float dt)
 {
     g_mapUpdateCamera(window, dt);
-    g_mapWindow = static_cast<char*>(window);
+    g_mapWidget = *reinterpret_cast<char**>(static_cast<char*>(window) + kMapSceneWidget);
+    g_mapZoom = *reinterpret_cast<float*>(static_cast<char*>(window) + kMapCameraZoom);
+    g_mapRenders = 0;
     g_mapFrameMs = GetTickCount64();
+    PlaceMapInterfaceEarly(g_mapWidget);
     NoteMapShown(); // prochaine mission : vérifier de nouveau la vue 1re personne
 }
 
-// Contexte de la scène de la carte, carte affichée et réglage actif
-bool IsMapContext(const rgl::RenderContext* ctx)
+// Contexte du widget de scène de la carte (carte affichée ou non)
+bool IsMapWidgetContext(const rgl::RenderContext* ctx)
 {
-    char* window = g_mapWindow;
-    if (!window || GetTickCount64() - g_mapFrameMs > kMapActiveMs || !config::GetBool(config::Id::ImmersiveMap))
-        return false;
-    char* widget = *reinterpret_cast<char**>(window + kMapSceneWidget);
+    const char* widget = g_mapWidget;
     return widget && reinterpret_cast<const char*>(ctx) == widget + kWidgetRenderContext;
 }
+
+// Même contexte, carte active et réglage actif. Appelé une fois par rendu de scène principale.
+bool IsMapContext(const rgl::RenderContext* ctx)
+{
+    return IsMapWidgetContext(ctx) && g_mapRenders++ < kMapActiveRenders &&
+           GetTickCount64() - g_mapFrameMs <= kMapActiveMs && config::GetBool(config::Id::ImmersiveMap);
+}
+
+// Seul updateCamera remet la caméra du jeu dans le contexte du widget, et le jeu ne l'appelle plus
+// quand une boîte de dialogue s'ouvre sur la carte, toujours rendue dessous : on y retrouvait la
+// caméra du dernier œil (pose de la tête appliquée de nouveau à chaque image, puis image figée dans
+// le casque). On garde celle du jeu pour la remettre.
+rgl::Camera g_mapRawCamera{};   // caméra du jeu, avant notre champ de vue élargi
+rgl::Transform g_mapEye{};      // dernier œil écrit dans le contexte
+bool g_mapEyeWritten = false;
 
 // Le jeu lit la caméra du contexte de son widget pour viser au curseur (getCursorRay : clic sur la
 // carte, infobulles) et pour placer ses libellés à l'écran (getScreenProjection). Ce contexte garde
@@ -105,7 +133,7 @@ ScreenProjectionFn g_screenProjection = nullptr;
 void* g_cursorRayTarget = nullptr;
 void* g_screenProjectionTarget = nullptr;
 std::mutex g_mapCameraMutex;
-rgl::Camera g_mapGameCamera{}; // caméra du jeu de la dernière image stéréo de la carte
+rgl::Camera g_mapGameCamera{}; // caméra d'où l'interface de la carte est calculée (PlaceMapInterface)
 bool g_haveMapCamera = false;
 int g_loggedMapSwaps = 0;
 
@@ -113,8 +141,7 @@ class MapCameraSwap {
 public:
     explicit MapCameraSwap(void* widget, const char* what)
     {
-        char* window = g_mapWindow;
-        if (!widget || !window || *reinterpret_cast<void**>(window + kMapSceneWidget) != widget)
+        if (!widget || g_mapWidget != widget)
             return;
         std::lock_guard lock(g_mapCameraMutex);
         if (!g_haveMapCamera)
@@ -140,10 +167,30 @@ private:
     rgl::Camera saved_{};
 };
 
+// Essai : direction visée par le jeu (tangentes dans l'espace LOCAL), à comparer au point affiché ([xr] point affiche)
+rgl::Camera g_mapUiRaw{}; // caméra du jeu d'après laquelle l'interface a été placée
+void LogTestAim(const rgl::Vector4& a, const rgl::Vector4& b)
+{
+    static ULONGLONG last = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (now - last < 1000)
+        return;
+    last = now;
+    const rgl::Transform& t = g_mapUiRaw.transform;
+    const float x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
+    const float depth = -(x * t.u.x + y * t.u.y + z * t.u.z);
+    if (depth != 0)
+        LOG_ENGINE("essai : visee du jeu sur la carte %.3f %.3f", (x * t.s.x + y * t.s.y + z * t.s.z) / depth,
+                   (x * t.f.x + y * t.f.y + z * t.f.z) / depth);
+}
+
 uintptr_t __fastcall HkCursorRay(void* widget, void* nearPoint, void* farPoint)
 {
     MapCameraSwap swap(widget, "rayon du curseur");
-    return g_cursorRay(widget, nearPoint, farPoint);
+    const uintptr_t result = g_cursorRay(widget, nearPoint, farPoint);
+    if (testenv::Active() && widget && g_mapWidget == widget && nearPoint && farPoint)
+        LogTestAim(*static_cast<const rgl::Vector4*>(nearPoint), *static_cast<const rgl::Vector4*>(farPoint));
+    return result;
 }
 
 uintptr_t __fastcall HkScreenProjection(void* widget, void* out, void* point)
@@ -154,9 +201,34 @@ uintptr_t __fastcall HkScreenProjection(void* widget, void* out, void* point)
 
 float MapZoom()
 {
-    char* window = g_mapWindow;
-    const float zoom = window ? *reinterpret_cast<float*>(window + kMapCameraZoom) : 0.0f;
+    const float zoom = g_mapZoom;
     return zoom > 0.1f && zoom < 10000.0f ? zoom : 30.0f;
+}
+
+// Unités de la carte par mètre
+float MapScale()
+{
+    return MapZoom() / config::Get(config::Id::MapDistance);
+}
+
+// Vue (espace LOCAL) d'où l'interface de l'image en cours est calculée : identité (interface fixe, droit
+// devant), ou pose de la tête (interface qui suit le casque). Thread du jeu.
+struct MapUiPose {
+    float qx = 0, qy = 0, qz = 0, qw = 1, px = 0, py = 0, pz = 0;
+};
+MapUiPose g_mapUiPose;
+bool g_mapUiPlaced = false; // déjà faite pour cette image, dans updateCamera
+void PlaceMapInterface(const rgl::Camera& raw);
+
+// Dans updateCamera, qui vient d'écrire la caméra du jeu : le jeu vise au curseur juste après, avant de rendre la
+// scène (ordre relevé en jeu). Placée au rendu seulement, l'interface avait une image de retard sur la visée.
+void PlaceMapInterfaceEarly(void* widget)
+{
+    if (!widget || !g_haveMapCamera || !config::GetBool(config::Id::ImmersiveMap))
+        return;
+    g_mapUiRaw = reinterpret_cast<rgl::RenderContext*>(static_cast<char*>(widget) + kWidgetRenderContext)->camera;
+    PlaceMapInterface(g_mapUiRaw);
+    g_mapUiPlaced = true;
 }
 
 // Dernières vues préparées par rglScene::render, retrouvées au rendu par l'orientation de
@@ -182,6 +254,17 @@ bool SameAxis(const rgl::Vector4& a, const rgl::Vector4& b)
     return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
+// Rend chaque caméra préparée reconnaissable au rendu : tête et caméra du jeu immobiles, deux paires
+// successives avaient des caméras identiques et étaient confondues (paires sautées ou dépareillées).
+// Écart propre à la place dans g_prepared, au plus 2e-6 rad : invisible. Thread du jeu.
+void TagCamera(rgl::Transform& t)
+{
+    const float ax = std::fabs(t.s.x), ay = std::fabs(t.s.y), az = std::fabs(t.s.z);
+    float& c = ax >= ay && ax >= az ? t.s.x : ay >= az ? t.s.y : t.s.z;
+    c += static_cast<float>(g_preparedNext) * (1.0f / (1 << 22));
+}
+
+std::atomic<void*> g_renderer{nullptr}; // rglRenderer, vu par le hook de renderContext
 bool g_loggedApply = false; // stéréo appliquée au moins une fois
 bool g_loggedOverwrite = false;
 bool g_loggedPublish = false;
@@ -196,7 +279,7 @@ bool g_loggedPublish = false;
 //  - jeu : roulis rendu par le jeu et pose réelle déclarée.
 enum RollMode { kRollCompositorInverted, kRollCompositor, kRollGame, kRollModes };
 const char* const kRollModeName[] = {"compositeur inverse", "compositeur", "jeu"};
-std::atomic<int> g_rollMode{kRollCompositorInverted};
+std::atomic<int> g_rollMode{kRollGame};
 bool g_f9Down = false;
 
 bool g_f11Down = false;
@@ -260,6 +343,9 @@ bool IsMainScene(const rgl::RenderContext* ctx)
 // 0x1000. La plupart sont orthographiques, mais celui des éléments 3D de l'interface
 // (cadres d'infobulle, comme le nom de la cible) est en perspective.
 constexpr uint32_t kUiContextFlag = 0x1000;
+// rglRenderContext::activate, juste avant le dessin du contexte : 0x100 efface la couleur de la cible,
+// 0x200 la profondeur (Clear du device, sans le stencil)
+constexpr uint32_t kClearDepthFlag = 0x200;
 
 bool IsUiContext(const rgl::RenderContext* ctx)
 {
@@ -322,6 +408,9 @@ bool MenuOpen()
 std::mutex g_gameCameraMutex;
 rgl::Transform g_gameCamera{};
 bool g_haveGameCamera = false;
+// Position de cette caméra lisible sans verrou (filtre des squelettes, appelé pour chaque personnage)
+std::atomic<float> g_gameCameraX{0}, g_gameCameraY{0}, g_gameCameraZ{0};
+std::atomic<bool> g_gameCameraPublished{false};
 
 // --- Cap du corps et visée à la main gauche ----------------------------------------------
 // En stéréo, la vue VR suit un cap du corps qui nous appartient (tourné au stick) ; la
@@ -335,6 +424,10 @@ constexpr float kAimDeadzone = 0.004f;  // radians : écart ignoré (pas de trem
 
 bool g_bodyActive = false;
 float g_bodyYaw = 0;                    // cap du corps (angle du vecteur avant, monde Z haut)
+// Position de la caméra du jeu à la dernière image stéréo : au même endroit après un menu, le cap est gardé
+float g_bodyPlaceX = 0, g_bodyPlaceY = 0, g_bodyPlaceZ = 0;
+bool g_haveBodyPlace = false;
+constexpr float kSamePlace = 5.0f; // mètres
 float g_kYaw = -0.003f, g_kPitch = -0.003f; // radians par unité de souris (mesurés)
 int g_lastDx = 0, g_lastDy = 0;         // mouvement injecté à la frame précédente
 // Vraie souris depuis la dernière correction de visée (le jeu l'a déjà appliquée à sa caméra) :
@@ -349,14 +442,16 @@ std::atomic<float> g_mousePitch{0};
 constexpr float kMousePitchMax = 1.2f; // ~70°
 
 // Orientation de la tête (espace LOCAL) relevée / baissée de g_mousePitch : rotation autour de l'axe
-// droit horizontal de la tête (lacet seul), pour ne pas créer de roulis quand la tête est tournée
-Quat ApplyMousePitch(const Quat& q)
+// droit horizontal de la tête h (lacet seul), pour ne pas créer de roulis quand la tête est tournée.
+// h est la tête et non l'œil : avec des écrans inclinés, deux lacets différents tourneraient les yeux
+// l'un par rapport à l'autre
+Quat ApplyMousePitch(const Quat& q, const Quat& h)
 {
     const float pitch = g_mousePitch.load(std::memory_order_relaxed);
     if (pitch == 0)
         return q;
-    // Avant de la tête : q * (0, 0, -1)
-    const float fx = -2 * (q.x * q.z + q.y * q.w), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+    // Avant de la tête : h * (0, 0, -1)
+    const float fx = -2 * (h.x * h.z + h.y * h.w), fz = -(1 - 2 * (h.x * h.x + h.y * h.y));
     const float yaw = std::atan2(-fx, -fz);
     const Quat y{0, std::sin(yaw / 2), 0, std::cos(yaw / 2)};
     const Quat p{std::sin(pitch / 2), 0, 0, std::cos(pitch / 2)};
@@ -375,8 +470,16 @@ float WrapAngle(float a)
     return a;
 }
 
-// Mesure du rapport souris -> angle d'après la réponse au mouvement précédent
-void Calibrate(float& k, int injected, float observed)
+// Mesure du rapport souris -> angle d'après la réponse au mouvement précédent. Une mesure très loin du
+// rapport connu n'est crue que répétée : après la mort du personnage, la caméra ne suit presque plus la
+// souris, le rapport tombait à 1/30 et la visée partait dans tous les sens à la mission suivante.
+struct Outliers {
+    float last = 0;
+    int count = 0;
+};
+Outliers g_outYaw, g_outPitch;
+
+void Calibrate(float& k, Outliers& out, int injected, float observed)
 {
     if (std::abs(injected) < 4)
         return;
@@ -384,6 +487,16 @@ void Calibrate(float& k, int injected, float observed)
     // Valeurs aberrantes ignorées (autre cause de rotation, saut d'angle)
     if (measured * k <= 0 || std::fabs(measured) > 0.05f || std::fabs(measured) < 1e-5f)
         return;
+    const float ratio = measured / k;
+    if (ratio < 0.4f || ratio > 2.5f) {
+        const float again = out.count ? measured / out.last : 0;
+        out.count = again > 0.8f && again < 1.25f ? out.count + 1 : 1;
+        out.last = measured;
+        if (out.count < 15)
+            return;
+        k = measured;
+    }
+    out.count = 0;
     k = 0.8f * k + 0.2f * measured;
 }
 
@@ -398,9 +511,9 @@ void AimAtHand(const rgl::Transform& game, float bx, float by)
 
     const int realDx = g_realSinceAimDx, realDy = g_realSinceAimDy;
     g_realSinceAimDx = g_realSinceAimDy = 0;
-    Calibrate(g_kYaw, g_lastDx + realDx, WrapAngle(gameYaw - g_lastGameYaw));
+    Calibrate(g_kYaw, g_outYaw, g_lastDx + realDx, WrapAngle(gameYaw - g_lastGameYaw));
     if (realDy == 0) // la vraie souris peut buter sur la limite de hauteur du jeu : mesure fausse
-        Calibrate(g_kPitch, g_lastDy, gamePitch - g_lastGamePitch);
+        Calibrate(g_kPitch, g_outPitch, g_lastDy, gamePitch - g_lastGamePitch);
     g_lastDx = g_lastDy = 0;
     g_lastGameYaw = gameYaw, g_lastGamePitch = gamePitch;
 
@@ -425,13 +538,18 @@ void AimAtHand(const rgl::Transform& game, float bx, float by)
             xr::HeadPose head;
             if (!xr::GetHeadPose(head))
                 return;
-            const Quat q = ApplyMousePitch({head.qx, head.qy, head.qz, head.qw});
+            const Quat h{head.qx, head.qy, head.qz, head.qw};
+            const Quat q = ApplyMousePitch(h, h);
             x = q.x, y = q.y, z = q.z, w = q.w;
         } else {
             const xr::HandPose& aim = hands[source == xr::AimSource::LeftHand ? 0 : 1];
             if (!aim.aimValid)
                 return;
-            x = aim.aqx, y = aim.aqy, z = aim.aqz, w = aim.aqw;
+            Orientation q{aim.aqx, aim.aqy, aim.aqz, aim.aqw};
+            // Arme à feu : angle choisi par le joueur dans sa main, le même que pour l'arme (skeleton_hook)
+            if (source == xr::AimSource::RightHand && PlayerGun().kind >= 0)
+                q = TurnAim(q, config::Get(config::Id::GunPitch), config::Get(config::Id::GunYaw));
+            x = q.x, y = q.y, z = q.z, w = q.w;
         }
         dx = -2 * (x * z + y * w), dy = -2 * (y * z - x * w), dz = -(1 - 2 * (x * x + y * y));
     }
@@ -475,19 +593,34 @@ void PrepareEye(rgl::Camera& cam, const rgl::Transform& game, const xr::HeadPose
     // selon le mode de roulis
     const Quat eyeQ{eye.qx, eye.qy, eye.qz, eye.qw};
     Quat renderQ = eyeQ, declaredQ = eyeQ;
-    const int mode = g_rollMode;
+    int mode = g_rollMode;
+    // Écrans inclinés (yeux non parallèles) : le roulis séparé œil par œil prendrait des signes opposés
+    // dès qu'on baisse la tête (image impossible à fusionner) ; roulis réel rendu et déclaré
+    const xr::EyeView &e0 = head.eyes[0], &e1 = head.eyes[1];
+    const float cosHalf = std::fabs(e0.qx * e1.qx + e0.qy * e1.qy + e0.qz * e1.qz + e0.qw * e1.qw);
+    if (mode != kRollGame && cosHalf < 0.99999f) { // plus de 0,5 degré
+        mode = kRollGame;
+        static bool logged = false;
+        if (!logged) {
+            LOG_ENGINE("ecrans inclines (%.1f degres entre les yeux) : roulis en mode %s",
+                       2 * std::acos(std::min(1.0f, cosHalf)) * 180 / kPi, kRollModeName[mode]);
+            logged = true;
+        }
+    }
     if (mode != kRollGame) {
         Quat yawPitch, roll;
         SplitRoll(eyeQ, yawPitch, roll);
         renderQ = yawPitch;
         declaredQ = mode == kRollCompositor ? yawPitch : Mul(yawPitch, Conj(roll));
     }
-    renderQ = ApplyMousePitch(renderQ); // mode clavier souris : hauteur de la vue à la souris
+    // Mode clavier souris : hauteur de la vue à la souris, même rotation pour les deux yeux
+    renderQ = ApplyMousePitch(renderQ, {head.qx, head.qy, head.qz, head.qw});
     xr::HeadPose renderHead = head;
     renderHead.qx = renderQ.x, renderHead.qy = renderQ.y, renderHead.qz = renderQ.z, renderHead.qw = renderQ.w;
 
     cam.transform = game;
     ApplyHead(cam, renderHead, bx, by);
+    TagCamera(cam.transform);
 
     // Position de l'œil par rapport au centre de la tête, dans le repère de la tête,
     // reportée sur les axes de la caméra (1 unité du jeu = 1 m)
@@ -516,6 +649,7 @@ void PrepareEye(rgl::Camera& cam, const rgl::Transform& game, const xr::HeadPose
     view.pair = g_pairId;
     view.both = both;
     view.qx = declaredQ.x, view.qy = declaredQ.y, view.qz = declaredQ.z, view.qw = declaredQ.w;
+    view.rqx = renderQ.x, view.rqy = renderQ.y, view.rqz = renderQ.z, view.rqw = renderQ.w;
     view.px = eye.px, view.py = eye.py, view.pz = eye.pz;
     view.angleLeft = eye.angleLeft;
     view.angleRight = eye.angleRight;
@@ -539,6 +673,43 @@ void PrepareEye(rgl::Camera& cam, const rgl::Transform& game, const xr::HeadPose
     }
 }
 
+// Champ de vue du jeu élargi (réglage) : l'interface, posée sur ce champ de vue, couvre une plus grande part de la vue
+rgl::Camera WidenMapCamera(const rgl::Camera& raw)
+{
+    rgl::Camera game = raw;
+    const float uiScale = config::Get(config::Id::MapUiScale);
+    game.left *= uiScale;
+    game.right *= uiScale;
+    game.top *= uiScale;
+    game.bottom *= uiScale;
+    return game;
+}
+
+// Interface de la carte : le jeu la place (getScreenProjection) et vise (clics, infobulles) avec cette caméra, celle du jeu, ou
+// avec le réglage map_ui_follow celle du jeu tournée et déplacée comme la tête. L'interface est affichée à la même
+// pose dans le casque : pointer l'interface reste pointer la carte. (Les noms des villes sont dans la scène.)
+void PlaceMapInterface(const rgl::Camera& raw)
+{
+    rgl::Camera game = WidenMapCamera(raw);
+    MapUiPose pose;
+    xr::HeadPose head;
+    if (config::GetBool(config::Id::MapUiFollow) && xr::GetHeadPose(head)) {
+        pose = {head.qx, head.qy, head.qz, head.qw, head.px, head.py, head.pz};
+        const rgl::Transform g = raw.transform;
+        const float scale = MapScale();
+        ApplyOrientation(game, pose.qx, pose.qy, pose.qz, pose.qw, g.s, g.f, g.u);
+        rgl::Vector4& o = game.transform.o;
+        o.x = g.o.x + scale * (pose.px * g.s.x + pose.py * g.f.x + pose.pz * g.u.x);
+        o.y = g.o.y + scale * (pose.px * g.s.y + pose.py * g.f.y + pose.pz * g.u.y);
+        o.z = g.o.z + scale * (pose.px * g.s.z + pose.py * g.f.z + pose.pz * g.u.z);
+    }
+    g_computePlanes(&game);
+    g_mapUiPose = pose;
+    std::lock_guard lock(g_mapCameraMutex);
+    g_mapGameCamera = game;
+    g_haveMapCamera = true;
+}
+
 // Carte du monde : œil placé à la caméra du jeu, orientation du casque autour de celle de la caméra
 // (son cap ET son inclinaison : regarder droit devant = la vue du jeu), position de l'œil dans
 // l'espace LOCAL multipliée par l'échelle de la carte (unités par mètre) : relief de maquette, et se
@@ -550,6 +721,7 @@ void PrepareMapEye(rgl::Camera& cam, const rgl::Camera& game, const xr::HeadPose
     const rgl::Transform& g = game.transform;
     cam.transform = g;
     ApplyOrientation(cam, eye.qx, eye.qy, eye.qz, eye.qw, g.s, g.f, g.u);
+    TagCamera(cam.transform);
     rgl::Transform& t = cam.transform;
     t.o.x = g.o.x + scale * (eye.px * g.s.x + eye.py * g.f.x + eye.pz * g.u.x);
     t.o.y = g.o.y + scale * (eye.px * g.s.y + eye.py * g.f.y + eye.pz * g.u.y);
@@ -568,6 +740,7 @@ void PrepareMapEye(rgl::Camera& cam, const rgl::Camera& game, const xr::HeadPose
     view.pair = g_pairId;
     view.both = both;
     view.qx = eye.qx, view.qy = eye.qy, view.qz = eye.qz, view.qw = eye.qw;
+    view.rqx = eye.qx, view.rqy = eye.qy, view.rqz = eye.qz, view.rqw = eye.qw;
     view.px = eye.px, view.py = eye.py, view.pz = eye.pz;
     view.angleLeft = eye.angleLeft;
     view.angleRight = eye.angleRight;
@@ -580,6 +753,9 @@ void PrepareMapEye(rgl::Camera& cam, const rgl::Camera& game, const xr::HeadPose
         view.mapTanUp = game.top / game.znear;
         view.mapTanDown = game.bottom / game.znear;
     }
+    const MapUiPose& ui = g_mapUiPose;
+    view.uiQx = ui.qx, view.uiQy = ui.qy, view.uiQz = ui.qz, view.uiQw = ui.qw;
+    view.uiPx = ui.px, view.uiPy = ui.py, view.uiPz = ui.pz;
     std::lock_guard lock(g_mutex);
     g_prepared[g_preparedNext] = {t.s, t.f, t.o, view};
     g_preparedNext = (g_preparedNext + 1) % kPrepared;
@@ -590,28 +766,27 @@ uintptr_t RenderMapStereo(void* scene, rgl::RenderContext* ctx, bool arg, xr::He
     PollDebugKeys();
     const double start = render::profile::NowMs();
     rgl::Camera& cam = ctx->camera;
-    // Champ de vue du jeu élargi (réglage) : l'interface, posée sur ce champ de vue, couvre une plus grande
-    // part de la vue ; le jeu vise avec cette même caméra (getCursorRay), donc pointer reste juste
-    rgl::Camera game = cam;
-    const float uiScale = config::Get(config::Id::MapUiScale);
-    if (uiScale != 1.0f) {
-        game.left *= uiScale;
-        game.right *= uiScale;
-        game.top *= uiScale;
-        game.bottom *= uiScale;
-        g_computePlanes(&game);
+    g_mapRawCamera = cam;
+    const rgl::Camera game = WidenMapCamera(cam);
+    const bool placed = std::exchange(g_mapUiPlaced, false);
+    // Caméra du jeu changée entre updateCamera et le rendu : interface placée ici, avec une image de retard
+    const bool changed = placed && !(SameAxis(g_mapUiRaw.transform.o, cam.transform.o) &&
+                                     SameAxis(g_mapUiRaw.transform.s, cam.transform.s) && g_mapUiRaw.left == cam.left &&
+                                     g_mapUiRaw.right == cam.right && g_mapUiRaw.znear == cam.znear);
+    if (!placed || changed)
+        PlaceMapInterface(cam);
+    static bool loggedChange = false;
+    if (changed && !loggedChange) {
+        LOG_ENGINE("carte immersive : camera du jeu changee apres updateCamera, interface placee au rendu");
+        loggedChange = true;
     }
-    {
-        std::lock_guard lock(g_mapCameraMutex);
-        g_mapGameCamera = game;
-        g_haveMapCamera = true;
-    }
-    const float scale = MapZoom() / config::Get(config::Id::MapDistance);
+    const float scale = MapScale();
     if (!g_loggedMap) {
         LOG_ENGINE("carte du monde immersive (contexte %p) : distance de la camera %.1f, echelle %.1f unites par "
                    "metre, champ de vue %.0f degres (jeu x %.2f)",
                    ctx, MapZoom(), scale,
-                   game.znear > 0 ? 2 * std::atan(game.right / game.znear) * 180 / kPi : 0.0f, uiScale);
+                   game.znear > 0 ? 2 * std::atan(game.right / game.znear) * 180 / kPi : 0.0f,
+                   config::Get(config::Id::MapUiScale));
         g_loggedMap = true;
     }
     // Toujours en rendu alterné, même en vraie stéréo : le jeu ajoute le terrain et les icônes de la
@@ -627,6 +802,8 @@ uintptr_t RenderMapStereo(void* scene, rgl::RenderContext* ctx, bool arg, xr::He
         head = g_pairHead;
     }
     PrepareMapEye(cam, game, head, eyeIndex, scale, false);
+    g_mapEye = cam.transform;
+    g_mapEyeWritten = true;
     const uintptr_t result = g_sceneRender(scene, ctx, arg);
     g_loggedApply = true;
     render::profile::SceneFill(render::profile::NowMs() - start);
@@ -635,12 +812,29 @@ uintptr_t RenderMapStereo(void* scene, rgl::RenderContext* ctx, bool arg, xr::He
 
 uintptr_t __fastcall HkSceneRender(void* scene, rgl::RenderContext* ctx, bool arg)
 {
+    // Carte sous une boîte de dialogue : la caméra du dernier œil est restée dans le contexte
+    if (ctx && g_mapEyeWritten && IsMapWidgetContext(ctx) && IsMainScene(ctx)) {
+        const rgl::Transform& t = ctx->camera.transform;
+        if (SameAxis(t.s, g_mapEye.s) && SameAxis(t.f, g_mapEye.f) && SameAxis(t.o, g_mapEye.o)) {
+            ctx->camera = g_mapRawCamera;
+            static bool logged = false;
+            if (!logged) {
+                LOG_ENGINE("carte immersive : camera du jeu remise (carte sous une fenetre)");
+                logged = true;
+            }
+        }
+        g_mapEyeWritten = false;
+    }
     if (ctx && IsMainScene(ctx)) {
         {
             std::lock_guard lock(g_gameCameraMutex);
             g_gameCamera = ctx->camera.transform;
             g_haveGameCamera = true;
         }
+        g_gameCameraX.store(ctx->camera.transform.o.x, std::memory_order_relaxed);
+        g_gameCameraY.store(ctx->camera.transform.o.y, std::memory_order_relaxed);
+        g_gameCameraZ.store(ctx->camera.transform.o.z, std::memory_order_relaxed);
+        g_gameCameraPublished.store(true, std::memory_order_relaxed);
         UpdatePlayerWeapon();
     }
     // Mode de roulis : réglage (F9 le change le temps de la session)
@@ -664,6 +858,8 @@ uintptr_t __fastcall HkSceneRender(void* scene, rgl::RenderContext* ctx, bool ar
     const bool stereoScene = ctx && IsMainScene(ctx) && xr::GetHeadPose(head) && (map || !MenuOpen());
     if (ctx && IsMainScene(ctx) && (!stereoScene || map)) {
         g_bodyActive = false;
+        if (map)
+            g_haveBodyPlace = false; // autre mission ensuite
         if (!stereoScene)
             g_indexInPair = 0; // la stéréo reprendra sur une paire neuve
         std::lock_guard lock(g_bodyMutex);
@@ -692,12 +888,22 @@ uintptr_t __fastcall HkSceneRender(void* scene, rgl::RenderContext* ctx, bool ar
 
     // Cap du corps : initialisé sur celui du jeu, puis tourné au stick et à la souris
     if (!g_bodyActive) {
-        g_bodyYaw = std::atan2(-game.u.y, -game.u.x);
+        // Retour d'un menu ou d'un dialogue au même endroit : cap gardé. La caméra du jeu, elle, est
+        // asservie au regard : repartir d'elle ajoutait la rotation de la tête à chaque menu fermé.
+        const float ox = game.o.x - g_bodyPlaceX, oy = game.o.y - g_bodyPlaceY, oz = game.o.z - g_bodyPlaceZ;
+        const bool samePlace = g_haveBodyPlace && ox * ox + oy * oy + oz * oz < kSamePlace * kSamePlace;
+        const float gameYaw = std::atan2(-game.u.y, -game.u.x);
+        LOG_ENGINE("cap du corps : %s (cap du jeu %.0f, du corps %.0f degres)", samePlace ? "garde" : "celui du jeu",
+                   gameYaw * 180 / kPi, (samePlace ? g_bodyYaw : gameYaw) * 180 / kPi);
+        if (!samePlace)
+            g_bodyYaw = gameYaw;
         g_bodyActive = true;
         g_lastDx = g_lastDy = 0;
         g_realSinceAimDx = g_realSinceAimDy = 0;
         realDx = realDy = 0;
     }
+    g_bodyPlaceX = game.o.x, g_bodyPlaceY = game.o.y, g_bodyPlaceZ = game.o.z;
+    g_haveBodyPlace = true;
     g_realSinceAimDx += realDx, g_realSinceAimDy += realDy;
     // Rotation à la souris : le corps tourne de ce que la souris a fait tourner à la caméra du jeu
     // (vitesse 1), la visée reste ainsi sur le regard. La hauteur reste celle de la tête.
@@ -735,6 +941,7 @@ uintptr_t __fastcall HkSceneRender(void* scene, rgl::RenderContext* ctx, bool ar
         PrepareEye(second->camera, game, head, 1, bx, by, true, second);
         g_sceneRender(scene, second, arg);
         stereo::RestoreSceneShadows(scene, shadows);
+        stereo::OrderContexts(g_renderer.load(std::memory_order_relaxed));
         render::profile::SceneFill(render::profile::NowMs() - start);
         return result;
     }
@@ -764,6 +971,7 @@ uintptr_t __fastcall HkSceneRender(void* scene, rgl::RenderContext* ctx, bool ar
         AimAtHand(game, bx, by);
     PrepareEye(cam, game, head, eyeIndex, bx, by, false, ctx);
     const uintptr_t result = g_sceneRender(scene, ctx, arg);
+    stereo::OrderContexts(g_renderer.load(std::memory_order_relaxed));
     render::profile::SceneFill(render::profile::NowMs() - start);
     return result;
 }
@@ -825,6 +1033,7 @@ void NoteContext(const rgl::RenderContext* ctx, const render::RenderView* view)
 
 uintptr_t __fastcall HkRenderContext(void* renderer, rgl::RenderContext* ctx, bool arg)
 {
+    g_renderer.store(renderer, std::memory_order_relaxed);
     bool noted = false;
     if (ctx && IsMainScene(ctx)) {
         bool found = false;
@@ -865,13 +1074,18 @@ uintptr_t __fastcall HkRenderContext(void* renderer, rgl::RenderContext* ctx, bo
     using render::profile::Ctx;
     const Ctx kind = ctx && IsMainScene(ctx) ? Ctx::Scene : ctx && IsUiContext(ctx) ? Ctx::Ui : Ctx::Other;
     render::profile::BeginContext(kind);
+    render::cost::BeginContext();
+    // MSAA + post-effets : la résolution faite par le moteur avant ce dessin est refaite après
+    // (render/msaa_resolve), sinon les post-effets montrent le contexte précédent (l'autre œil)
+    render::msaa::BeginContext(ctx && ctx->postFxEnabled);
     uintptr_t result;
-    if (ctx && IsUiContext(ctx) && render::BeginUiRedirect()) {
+    if (ctx && IsUiContext(ctx) && render::BeginUiRedirect((ctx->flags & kClearDepthFlag) != 0)) {
         result = g_renderContext(renderer, ctx, arg);
         render::EndUiRedirect();
     } else {
         result = g_renderContext(renderer, ctx, arg);
     }
+    render::msaa::EndContext();
     render::profile::EndContext(kind);
     return result;
 }
@@ -983,6 +1197,14 @@ bool GetGameCamera(rgl::Transform& out)
     if (g_haveGameCamera)
         out = g_gameCamera;
     return g_haveGameCamera;
+}
+
+bool GetGameCameraPosition(float& x, float& y, float& z)
+{
+    x = g_gameCameraX.load(std::memory_order_relaxed);
+    y = g_gameCameraY.load(std::memory_order_relaxed);
+    z = g_gameCameraZ.load(std::memory_order_relaxed);
+    return g_gameCameraPublished.load(std::memory_order_relaxed);
 }
 
 void RemoveCameraHook()

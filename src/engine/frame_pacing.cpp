@@ -19,11 +19,14 @@ constexpr char kSetMinFrameTimeSig[] = "80 3D ?? ?? ?? ?? 00 74 28 8B 81 B0 02 0
 constexpr char kD3DAppSig[] = "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 3D";
 
 using SetMinFrameTimeFn = void(__fastcall*)(void* app, double seconds);
-SetMinFrameTimeFn g_setMinFrameTime = nullptr;
+std::atomic<SetMinFrameTimeFn> g_setMinFrameTime{nullptr}; // publiée en dernier : lue par le thread XR
 void* g_app = nullptr;
 size_t g_minFrameTimeOffset = 0; // CD3DApplication : temps minimal par image (double), lu dans le code
 std::atomic<double> g_wantedFps{0};
+std::atomic<bool> g_deferred{false}; // cadence demandée avant que la fonction du jeu soit trouvée
 bool g_enforce = false;
+double g_offset = 0;  // écart demandé (thread XR seul, comme g_applied)
+double g_applied = 0; // dernier temps minimal écrit
 
 // Offset du champ écrit par SetMinFrameTime : movsd qword ptr [rcx + disp32], xmm1 (F2 0F 11 89)
 size_t FindMinFrameTimeOffset(const uint8_t* fn)
@@ -48,15 +51,14 @@ double CurrentMinFrameTime()
 
 bool InitFramePacing()
 {
-    g_setMinFrameTime =
-        reinterpret_cast<SetMinFrameTimeFn>(pattern::Find("CD3DApplication::SetMinFrameTime", kSetMinFrameTimeSig));
+    const auto fn = reinterpret_cast<SetMinFrameTimeFn>(pattern::Find("CD3DApplication::SetMinFrameTime", kSetMinFrameTimeSig));
     g_app = pattern::FindGlobal("g_D3DApp", kD3DAppSig, 3, 7);
-    if (!g_setMinFrameTime || !g_app) {
+    if (!fn || !g_app) {
         LOG_ENGINE("cadence du jeu non reglable (signature manquante) : elle reste celle du jeu");
-        g_setMinFrameTime = nullptr;
         return false;
     }
-    g_minFrameTimeOffset = FindMinFrameTimeOffset(reinterpret_cast<const uint8_t*>(g_setMinFrameTime));
+    g_minFrameTimeOffset = FindMinFrameTimeOffset(reinterpret_cast<const uint8_t*>(fn));
+    g_setMinFrameTime = fn;
     if (g_minFrameTimeOffset)
         LOG_ENGINE("temps minimal par image du jeu : CD3DApplication+0x%zX", g_minFrameTimeOffset);
     else
@@ -66,28 +68,52 @@ bool InitFramePacing()
 
 bool SetGameMaxFps(double fps)
 {
-    if (!g_setMinFrameTime || fps < 10)
+    if (fps < 10)
         return false;
     // Pas de iMaxFrameRate : le jeu l'enregistre dans rgl_config.ini (il resterait hors VR)
     g_wantedFps = fps;
+    g_offset = 0;
+    // Session VR prête avant la recherche de la fonction (autre thread) : appliquée par EnforceGameMaxFps
+    // dès qu'elle est trouvée. Oubliée, elle laissait le jeu à sa propre limite pour toute la partie.
+    g_deferred = !g_setMinFrameTime;
+    if (g_deferred)
+        return false;
     g_enforce = g_minFrameTimeOffset != 0;
-    g_setMinFrameTime(g_app, 1.0 / fps);
+    g_applied = 1.0 / fps;
+    g_setMinFrameTime.load()(g_app, g_applied);
     LOG_ENGINE("cadence du jeu : %.1f images/s maximum", fps);
     return true;
 }
 
+void SetGameFrameOffset(double seconds)
+{
+    g_offset = seconds;
+}
+
 void EnforceGameMaxFps()
 {
+    if (g_deferred && g_setMinFrameTime) {
+        SetGameMaxFps(g_wantedFps);
+        return;
+    }
     if (!g_enforce || !g_setMinFrameTime)
         return;
     const double fps = g_wantedFps;
-    const double wanted = 1.0 / fps;
+    const double wanted = 1.0 / fps + g_offset;
     const double current = CurrentMinFrameTime();
     // 0 : le jeu lève sa limite pendant les chargements (à chaque image) ; on le laisse faire
-    if (std::fabs(current - wanted) < 1e-7 || current <= 0)
+    if (current <= 0)
         return;
+    if (std::fabs(current - g_applied) < 1e-7) { // notre limite est en place : seul l'écart peut changer
+        if (std::fabs(current - wanted) >= 1e-7) {
+            g_applied = wanted;
+            g_setMinFrameTime.load()(g_app, wanted);
+        }
+        return;
+    }
     // Options du jeu (limite d'images), redimensionnement : le jeu a remis sa propre limite
-    g_setMinFrameTime(g_app, wanted);
+    g_applied = wanted;
+    g_setMinFrameTime.load()(g_app, wanted);
     if (std::fabs(CurrentMinFrameTime() - wanted) >= 1e-7) {
         LOG_ENGINE("cadence imposee par le jeu (VSync forcee ?) : %.1f images/s au lieu de %.1f",
                    current > 0 ? 1.0 / current : 0.0, fps);

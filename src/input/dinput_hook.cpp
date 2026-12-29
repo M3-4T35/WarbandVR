@@ -51,6 +51,7 @@ bool g_keys[256]{};                 // touches injectées tenues (codes DIK)
 // l'interface), comme une vraie souris qui alimente les deux : mouvement et molette sont
 // donc injectés dans chacune, indépendamment
 LONG g_stateDx = 0, g_stateDy = 0, g_stateDz = 0; // non encore lus par GetDeviceState
+std::atomic<unsigned> g_mouseReads{0};            // lectures de l'état de la souris par le jeu
 // Vraie souris (avant nos injections), lue par état : mouvement non encore consommé
 LONG g_realDx = 0, g_realDy = 0;
 // Vraie souris lue en événements (interface, menus) : curseur du mode classique
@@ -202,6 +203,7 @@ HRESULT STDMETHODCALLTYPE HkGetDeviceState(void* self, DWORD cbData, LPVOID data
             snprintf(g_realWhy, sizeof(g_realWhy), "souris (etat) : %ld,%ld boutons %02X %02X", state->lX, state->lY,
                      state->rgbButtons[0], state->rgbButtons[1]);
         }
+        ++g_mouseReads;
         for (int b = 0; b < 2; ++b)
             if (g_buttons[b])
                 state->rgbButtons[b] |= 0x80;
@@ -351,6 +353,11 @@ void InjectMouseMove(int dx, int dy)
         g_mouseEvents.push_back({static_cast<DWORD>(DIMOFS_Y), static_cast<DWORD>(dy)});
 }
 
+unsigned MouseReads()
+{
+    return g_mouseReads;
+}
+
 void NoteControllerActivity()
 {
     g_controllerMs = GetTickCount64();
@@ -388,16 +395,48 @@ void TakeRealMouseMotion(int& dx, int& dy)
     g_realDx = g_realDy = 0;
 }
 
+namespace {
+bool g_scriptKeys[256]{}; // touches tenues par le script de test : les manettes ne les relâchent pas
+}
+
+void HoldScriptKey(int dik, bool down)
+{
+    if (dik <= 0 || dik > 255)
+        return;
+    {
+        std::lock_guard lock(g_mutex);
+        g_scriptKeys[dik] = down;
+    }
+    InjectKey(dik, down);
+}
+
 void InjectKey(int dik, bool down)
 {
     if (dik <= 0 || dik > 255)
         return;
     std::lock_guard lock(g_mutex);
-    if (g_keys[dik] == down)
+    if (g_keys[dik] == down || (!down && g_scriptKeys[dik]))
         return;
     g_keys[dik] = down;
     if (g_keyEvents.size() < kMaxQueued)
         g_keyEvents.push_back({static_cast<DWORD>(dik), down ? 0x80u : 0u});
+}
+
+std::string InjectedHeld(size_t& queued)
+{
+    std::lock_guard lock(g_mutex);
+    queued = g_mouseEvents.size() + g_keyEvents.size();
+    std::string s;
+    char text[16];
+    for (int b = 0; b < 2; ++b)
+        if (g_buttons[b])
+            s += b ? "bouton droit " : "bouton gauche ";
+    for (int k = 1; k < 256; ++k)
+        if (g_keys[k]) {
+            snprintf(text, sizeof(text), "0x%02X ", k);
+            s += text;
+        }
+    return s;
 }
 
 void ReleaseAllInjected()

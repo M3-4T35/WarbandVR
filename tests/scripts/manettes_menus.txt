@@ -1,0 +1,66 @@
+# Manettes simulees : passages combat / menus avec des boutons tenus, menu Echap, ordres en marchant.
+# Ne jamais viser Multiplayer (v = 0.505).
+#   smoke_test.ps1 -Vr -Seconds 175 -Script tests\scripts\manettes_menus.txt -ExpectStereo -Name menus
+wait 40000
+point droite 0.146 0.532
+wait 700
+trigger droite
+wait 5000
+# gachette gardee enfoncee jusqu'en mission : aucun coup ne doit partir
+point droite 0.415 0.960
+wait 700
+down droite trigger
+wait 28000
+log en mission, gachette encore tenue
+held
+up droite trigger
+wait 500
+released
+point droite off
+hand gauche 0 0
+hand droite 0 0
+wait 1000
+# ordres ouverts en marchant : le stick relache ne doit rien choisir
+stick gauche 0 1
+wait 800
+press gauche stick
+wait 700
+stick gauche 0 0
+wait 1500
+press gauche stick
+wait 1000
+released
+# parade tenue pendant l'ouverture du menu Echap : aucun clic dans le menu
+down gauche trigger
+wait 600
+press gauche menu
+wait 3000
+held
+shot
+wait 1500
+up gauche trigger
+wait 500
+# Echap au vrai clavier (DIK 1), puis au bouton menu, puis a X : le menu se ferme-t-il ?
+log Echap touche
+key 0x01 200
+wait 2000
+shot
+wait 1500
+log Echap bouton menu
+press gauche menu
+wait 2000
+shot
+wait 1500
+log Echap X
+press gauche x
+wait 2000
+shot
+wait 1500
+log bouton Done a la manette
+point droite 0.88 0.935
+wait 700
+trigger droite
+wait 2500
+shot
+wait 5000
+released

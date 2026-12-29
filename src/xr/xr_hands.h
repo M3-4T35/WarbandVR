@@ -23,12 +23,13 @@ public:
 
     // Panneau plat dessiné derrière les manettes, dans le même calque (écran virtuel, interface de la
     // carte) : SteamVR affiche les calques quad par-dessus les calques de projection, quel que soit
-    // leur ordre. Centre dans l'espace du calque, face à +z, sans rotation.
+    // leur ordre. Centre dans l'espace du calque, face à +z tourné par orientation.
     struct Panel {
         ID3D11ShaderResourceView* srv = nullptr;
         XrVector3f center{};
         float width = 0, height = 0;
         bool opaque = true; // sinon alpha prémultiplié
+        XrQuaternionf orientation{0, 0, 0, 1};
     };
 
     // Rend les manettes (et le panneau) pour les deux yeux (vues localisées dans l'espace du calque)

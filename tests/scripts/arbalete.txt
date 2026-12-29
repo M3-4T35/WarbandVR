@@ -1,0 +1,48 @@
+# Arbalete de Native (Stavros) : canon mesure quand le jeu epaule, puis dans l'axe de visee (haut, cote), rechargement.
+#   smoke_test.ps1 -Vr -VrHz 72 -Views -Seconds 125 -Script tests\scripts\arbalete.txt -ExpectStereo -Name arbalete
+# (ne jamais viser Multiplayer, juste au-dessus de Custom Battle : v = 0.505)
+wait 24000
+click 0.146 0.532
+wait 4000
+click 0.289 0.1325
+wait 700
+click 0.289 0.1325
+wait 700
+click 0.289 0.1325
+wait 700
+click 0.289 0.1325
+wait 700
+click 0.289 0.1325
+wait 700
+click 0.289 0.1325
+wait 700
+click 0.415 0.960
+wait 25000
+griptilt 40
+hand gauche 0 0 -0.02 -0.12 -0.50
+hand droite 0 0 0.12 -0.15 -0.30
+wait 1500
+view ref_repos
+down droite trigger
+wait 2500
+view epaule
+hand droite 0 25 0.12 -0.15 -0.30 300
+wait 2500
+view haut
+hand droite 25 -20 0.12 -0.15 -0.30 300
+wait 2500
+view droite_bas
+hand droite 0 0 0.12 -0.15 -0.30 300
+wait 1500
+up droite trigger
+wait 2500
+view recharge
+wait 9000
+view repos_apres
+down droite trigger
+wait 2500
+view epaule2
+up droite trigger
+wait 800
+wait 1500
+released

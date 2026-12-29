@@ -1,0 +1,397 @@
+# Comme campagne_carte.txt, entierement aux manettes simulees : pointeur, clavier virtuel (nom), combat de rue
+# au geste, deplacement au stick, utiliser (poignee), Tab (Y), rotation et zoom de la carte.
+#   smoke_test.ps1 -Vr -Views -Seconds 330 -Script tests\scripts\campagne_manettes.txt -ExpectStereo -Name campagne
+wait 36000
+hand gauche 0 0
+hand droite 0 0
+# Start a new game, puis Continue / Male / choix de l'histoire
+point droite 0.146 0.451
+wait 200
+press droite trigger
+wait 6000
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 1500
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 1500
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 1500
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 1500
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 1500
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 1500
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 1500
+wait 2000
+# Quitter sans sauver, conseil, nom
+point droite 0.473 0.641
+wait 200
+press droite trigger
+wait 1500
+point droite 0.49 0.641
+wait 200
+press droite trigger
+wait 1500
+point droite 0.5 0.051
+wait 200
+press droite trigger
+wait 500
+# clavier virtuel : Maj, E S S A I
+point droite 0.1462 1.1868
+wait 200
+press droite trigger
+point droite 0.2692 1.0944
+wait 200
+press droite trigger
+point droite 0.2308 1.1406
+wait 200
+press droite trigger
+point droite 0.2308 1.1406
+wait 200
+press droite trigger
+point droite 0.1795 1.1406
+wait 200
+press droite trigger
+point droite 0.5256 1.0944
+wait 200
+press droite trigger
+wait 400
+shot
+wait 2500
+wait 1000
+# Points a depenser (Done reste grise sinon)
+point droite 0.222 0.692
+wait 200
+press droite trigger
+point droite 0.222 0.692
+wait 200
+press droite trigger
+point droite 0.222 0.692
+wait 200
+press droite trigger
+point droite 0.222 0.692
+wait 200
+press droite trigger
+point droite 0.644 0.341
+wait 200
+press droite trigger
+point droite 0.644 0.341
+wait 200
+press droite trigger
+point droite 0.644 0.341
+wait 200
+press droite trigger
+point droite 0.644 0.341
+wait 200
+press droite trigger
+point droite 0.644 0.364
+wait 200
+press droite trigger
+point droite 0.644 0.364
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+point droite 0.947 0.485
+wait 200
+press droite trigger
+wait 500
+point droite 0.916 0.952
+wait 200
+press droite trigger
+wait 4000
+# Visage : conseil, Done
+point droite 0.49 0.641
+wait 200
+press droite trigger
+wait 1500
+point droite 0.437 0.901
+wait 200
+press droite trigger
+wait 6000
+# Caravane pour Praven, puis combat de rue (joueur immobile : battu en ~30 s)
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 5000
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 8000
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 7000
+shot
+wait 4000
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 300
+hand droite 0 -30 0.10 -0.45 -0.55 150
+wait 700
+hand droite 60 0 0.45 -0.20 -0.35 250
+wait 200
+hand droite -60 0 -0.20 -0.20 -0.45 150
+wait 500
+hand droite 0 0
+released
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 10000
+# Maison du marchand : aller vers lui, lui parler, refuser, sortir
+head 0 0 132
+wait 1500
+stick gauche 0 1 1900
+wait 700
+press gauche grip 200
+wait 3000
+point droite 0.5 0.9
+wait 200
+press droite trigger
+wait 2000
+point droite 0.5 0.9
+wait 200
+press droite trigger
+wait 2000
+point droite 0.5 0.9
+wait 200
+press droite trigger
+wait 2000
+point droite 0.473 0.711
+wait 200
+press droite trigger
+wait 2500
+point droite 0.5 0.9
+wait 200
+press droite trigger
+wait 2500
+point droite 0.5 0.9
+wait 200
+press droite trigger
+wait 2500
+head 0 0 0
+press gauche y 200
+# Carte du monde
+wait 7000
+shot
+wait 6000
+view carte
+stick droite 1 0 1500
+wait 500
+view carte_tournee
+stick droite 0 1 1500
+wait 500
+view carte_zoom
+released
+# Se deplacer fait passer le temps : le jeu ouvre sa premiere boite de dialogue par-dessus la carte
+point droite 0.335 0.67
+wait 200
+press droite trigger
+wait 3000
+view dialogue
+shot
+wait 3000
+point droite 0.49 0.641
+wait 200
+press droite trigger
+wait 1500
+view retour
+shot
+wait 6000
+# Menu Echap de la campagne : panneau des touches a droite. A = inventaire, essaye sur la carte, puis tout par defaut
+press gauche x
+wait 2500
+head 0 0 -40
+panel droite 0.871 0.0415
+wait 400
+press droite trigger
+wait 600
+panel droite 0.45 0.473
+wait 400
+press droite trigger
+wait 600
+panel droite 0.82 0.294
+wait 400
+press droite trigger
+wait 900
+view touches_carte
+head 0 0 0
+panel droite off
+press gauche x
+wait 2500
+log == A : inventaire
+press droite a
+wait 2500
+view inventaire
+wait 500
+press gauche x
+wait 2500
+press gauche x
+wait 2500
+head 0 0 -40
+panel droite 0.13 0.95
+wait 400
+press droite trigger
+wait 800
+view touches_defaut
+released

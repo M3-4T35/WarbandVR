@@ -19,6 +19,16 @@ void NoteMapShown();
 // Les mains du joueur gardent l'orientation de l'animation du jeu : arme à distance (arc,
 // arbalète, armes à feu, de jet) en visée, tir ou rechargement, et 1 s après. Tout thread.
 bool PlayerAimingRangedWeapon();
+// Arme tenue droit devant pour tirer (arbalète, pistolet, mousquet), lue par le jeu à chaque image. Tout thread.
+struct HeldGun {
+    int kind = -1;                   // sorte d'objet ; -1 : autre arme ou aucune
+    int type = -1;                   // type d'objet : 9 arbalète, 16 pistolet, 17 mousquet
+    unsigned long long readyMs = 0;  // épaulée par le jeu depuis ce temps, rafale comprise (0 : pas en ce moment)
+    bool reloading = false;
+};
+HeldGun PlayerGun();
+// Squelette (rglSkeleton) de l'agent du joueur, ou nullptr : à comparer seulement, jamais à lire
+const void* PlayerSkeleton();
 // Le joueur tient une arme de mêlée (une main, deux mains, hast). Tout thread.
 bool PlayerHoldsMeleeWeapon();
 // Le joueur tient une arme à deux mains ou d'hast (prise à deux mains possible). Tout thread.

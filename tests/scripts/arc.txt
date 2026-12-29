@@ -1,0 +1,42 @@
+# Bataille personnalisee avec Usiatra (archer a cheval) : tir a l'arc avec les deux manettes. La precision doit
+# suivre l'ecart des mains, pareil a chaque tir. Ne jamais viser Multiplayer (v = 0.505).
+#   smoke_test.ps1 -Vr -Views -Seconds 135 -Script tests\scripts\arc.txt -ExpectStereo -Name arc
+wait 40000
+click 0.146 0.532
+wait 4000
+click 0.289 0.1325
+wait 1500
+click 0.415 0.960
+wait 25000
+hand gauche 0 0 -0.05 -0.05 -0.50
+hand droite 0 0 0.05 -0.05 -0.42
+wait 1000
+log == mains proches, tirer jusqu'a la joue, tenir, lacher
+hand droite 0 0 0.0 -0.05 -0.42 200
+down droite trigger
+wait 1500
+hand droite 0 0 0.08 -0.08 -0.02 600
+wait 2500
+up droite trigger
+wait 2500
+log == mains proches, tirer jusqu'a la joue, tenir, lacher
+hand droite 0 0 0.0 -0.05 -0.42 200
+down droite trigger
+wait 1500
+hand droite 0 0 0.08 -0.08 -0.02 600
+wait 2500
+view bande
+up droite trigger
+wait 2500
+log == mains proches, tirer jusqu'a la joue, tenir, lacher
+hand droite 0 0 0.0 -0.05 -0.42 200
+down droite trigger
+wait 1500
+hand droite 0 0 0.08 -0.08 -0.02 600
+wait 2500
+up droite trigger
+wait 2500
+stick gauche 0 1 3000
+shot
+wait 4000
+released

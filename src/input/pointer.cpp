@@ -21,6 +21,7 @@ void* g_getCursorPosTarget = nullptr;
 
 std::mutex g_mutex;
 bool g_onScreen = false;
+bool g_scripted = false; // script de test : le pointeur des manettes est ignoré
 POINT g_client{}; // point visé, coordonnées clientes de la fenêtre du jeu
 bool g_loggedFirst = false;
 int g_loggedReads = 0;
@@ -140,13 +141,16 @@ void RemovePointerHooks()
     g_getCursorPosTarget = nullptr;
 }
 
-void SetPointerTarget(bool onScreen, float u, float v)
+namespace {
+void SetTarget(bool onScreen, float u, float v, bool scripted)
 {
     HWND hwnd = render::GameWindow();
     RECT client{};
     if (hwnd)
         GetClientRect(hwnd, &client);
     std::lock_guard lock(g_mutex);
+    if (g_scripted && !scripted)
+        return;
     g_onScreen = onScreen && hwnd && client.right > 0;
     if (g_onScreen) {
         g_client.x = std::clamp(static_cast<LONG>(u * client.right), 0L, client.right - 1);
@@ -157,6 +161,21 @@ void SetPointerTarget(bool onScreen, float u, float v)
             g_loggedFirst = true;
         }
     }
+}
+} // namespace
+
+void SetPointerTarget(bool onScreen, float u, float v)
+{
+    SetTarget(onScreen, u, v, false);
+}
+
+void SetScriptedPointer(bool active, float u, float v)
+{
+    {
+        std::lock_guard lock(g_mutex);
+        g_scripted = active;
+    }
+    SetTarget(active, u, v, true);
 }
 
 void SetPointerButton(bool left, bool down)

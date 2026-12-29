@@ -17,11 +17,14 @@
 #include "engine/skeleton_hook.h"
 #include "engine/camera_hook.h"
 #include "engine/combat_hook.h"
+#include "engine/gun_grip.h"
 #include "engine/rgl.h"
 #include "input/dinput_hook.h"
 #include "util/config.h"
 #include "util/log.h"
 #include "util/pattern.h"
+#include "util/pointer_filter.h"
+#include "util/test_env.h"
 #include "xr/xr_session.h"
 
 #include <MinHook.h>
@@ -30,7 +33,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cwctype>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 #define LOG_ENGINE(...) ::vrlog::Write("[engine]", __VA_ARGS__)
@@ -58,7 +63,14 @@ void* g_updateBonesTarget = nullptr;
 // n'importe quel thread)
 std::mutex g_mutex;
 std::unordered_map<rgl::Skeleton*, rgl::Transform> g_frames;
+// Seuls les squelettes proches de la caméra du jeu y sont rangés : le joueur en 1re personne en fait
+// toujours partie (tête à moins de 40 cm de la caméra). En bataille, les centaines d'autres ne prennent
+// plus le verrou, ni dans frameMove ni dans updateBonePositions (filtre sans verrou).
+util::PointerFilter g_nearFilter;
+constexpr float kNearOriginRange = 6.0f; // origine du squelette (pieds, ou monture) à la caméra
+constexpr float kNearHeadRange = 2.0f;   // tête (os de l'image précédente) à la caméra
 bool g_loggedPlayer = false;
+std::atomic<bool> g_playerConfirmed{false}, g_loggedOther{false};
 long long g_armMeshSignature = -1; // nombre de maillages sur les os des bras, pour relog
 
 
@@ -242,9 +254,9 @@ rgl::Vector4 g_shieldCenter{};
 unsigned long long g_shieldTimeMs = 0;
 
 // animatedGrip : la main et l'objet gardent l'orientation de l'animation du jeu (armes à
-// distance) ; seule leur position suit la manette.
+// distance) ; seule leur position suit la manette. held : orientation imposée à l'objet (arme à feu).
 void SolveArm(rgl::Skeleton* sk, int upper, const xr::HandPose& hand, const XrToSkeleton& map, float side,
-              bool rightHand, bool animatedGrip)
+              bool rightHand, bool animatedGrip, const Axes* held = nullptr)
 {
     rgl::Bone* b = sk->bones;
     rgl::Bone& up = b[upper];
@@ -272,7 +284,11 @@ void SolveArm(rgl::Skeleton* sk, int upper, const xr::HandPose& hand, const XrTo
     QuatAxis(hand, -flip, 0, 0, ux, uy, uz);
     QuatAxis(hand, 0, flip, 0, sx, sy, sz);
     rgl::Transform itemT = item.transform;
-    if (!animatedGrip) {
+    if (held) {
+        itemT.s = held->s, itemT.s.w = item.transform.s.w;
+        itemT.f = held->f, itemT.f.w = item.transform.f.w;
+        itemT.u = held->u, itemT.u.w = item.transform.u.w;
+    } else if (!animatedGrip) {
         itemT.f = map.Dir(fx, fy, fz), itemT.f.w = item.transform.f.w;
         itemT.u = map.Dir(ux, uy, uz), itemT.u.w = item.transform.u.w;
         itemT.s = map.Dir(sx, sy, sz), itemT.s.w = item.transform.s.w;
@@ -321,6 +337,134 @@ void SolveArm(rgl::Skeleton* sk, int upper, const xr::HandPose& hand, const XrTo
     hnd.transform = handT;
     item.transform = itemT;
     up.skinningNeedsUpdate = fore.skinningNeedsUpdate = hnd.skinningNeedsUpdate = item.skinningNeedsUpdate = true;
+}
+
+// --- Armes à feu et arbalètes : canon dans l'axe de visée (engine/gun_grip) --------------------
+GunGrips g_gunGrips;
+
+// Mesures gardées d'une partie à l'autre (warband_vr_guns.ini, à côté des réglages) : l'arme est droite dès l'apparition,
+// même dans un module où ses modèles sont orientés autrement que ceux de Native. Une section par module, nommée par une
+// empreinte de son nom ; une ligne par type d'arme.
+constexpr int kGunTypes[] = {9, 16, 17};
+
+bool GunMemory(std::string& path, std::string& section)
+{
+    if (testenv::Disabled("gun_memory"))
+        return false;
+    std::wstring module = ModuleOf(GetCommandLineW());
+    if (module.empty())
+        return false;
+    uint32_t hash = 2166136261u; // FNV-1a
+    for (wchar_t c : module)
+        hash = (hash ^ static_cast<uint32_t>(towlower(c))) * 16777619u;
+    char name[32];
+    snprintf(name, sizeof name, "module_%08x", hash);
+    section = name;
+    path = config::DefaultPath();
+    path = path.substr(0, path.find_last_of('\\') + 1) + (testenv::Active() ? "warband_vr_guns.essai.ini" : "warband_vr_guns.ini");
+    return true;
+}
+
+void LoadGunMemory()
+{
+    std::string path, section;
+    if (!GunMemory(path, section))
+        return;
+    for (const int type : kGunTypes) {
+        char text[200]{};
+        Axes a;
+        if (GetPrivateProfileStringA(section.c_str(), std::to_string(type).c_str(), "", text, sizeof text, path.c_str()) &&
+            ParseAxes(text, a)) {
+            g_gunGrips.Remember(type, a);
+            LOG_ENGINE("armes a feu : orientation du canon du type %d reprise de la partie precedente", type);
+        }
+    }
+}
+
+void SaveGunMemory(int kind, int type)
+{
+    std::string path, section;
+    Axes a;
+    if (!GunMemory(path, section) || !g_gunGrips.Get(kind, type, a))
+        return;
+    if (!WritePrivateProfileStringA(section.c_str(), std::to_string(type).c_str(), FormatAxes(a).c_str(), path.c_str()))
+        LOG_ENGINE("armes a feu : %s non enregistre (erreur %lu)", path.c_str(), GetLastError());
+}
+
+// Regard du jeu (caméra) dans le repère du personnage
+Axes LookAxes(const rgl::Transform& frame, const rgl::Transform& camera)
+{
+    const auto local = [&](const V& v) { return V{Dot(v, frame.s), Dot(v, frame.f), Dot(v, frame.u), 0}; };
+    return {local(camera.s), local(camera.f), local(camera.u)};
+}
+
+// Avant toute modification des os : l'arme épaulée par le jeu, vue depuis son regard
+void MeasureGun(const rgl::Skeleton* sk, const HeldGun& gun, const Axes& look)
+{
+    if (testenv::Active() && sk->channels && sk->numChannels > 1) {
+        static const void* lastAnim = nullptr;
+        static float lastProgress = 0;
+        static int logs = 0;
+        const rgl::Channel& c = sk->channels[1];
+        if (c.animation && (c.animation != lastAnim || c.totalProgress < lastProgress) && logs < 400) {
+            ++logs;
+            const rgl::Transform& it = sk->bones[rgl::kBoneItemR].transform;
+            const Axes r = RelativeAxes(look, {it.s, it.f, it.u});
+            LOG_ENGINE("essai : animation du haut du corps %s (avant : progression %.2f), visee depuis %llu ms, s=(%.2f %.2f %.2f) "
+                       "f=(%.2f %.2f %.2f)", c.animation->name.buffer, lastProgress, gun.readyMs, r.s.x, r.s.y, r.s.z, r.f.x, r.f.y, r.f.z);
+        }
+        lastAnim = c.animation, lastProgress = c.totalProgress;
+    }
+    if (!gun.readyMs)
+        return;
+    const rgl::Transform& item = sk->bones[rgl::kBoneItemR].transform;
+    const Axes rel = RelativeAxes(look, {item.s, item.f, item.u});
+    const unsigned long long now = GetTickCount64();
+    if (testenv::Active()) {
+        static std::atomic<unsigned long long> last{0};
+        if (now - last > 1500) {
+            last = now;
+            LOG_ENGINE("essai : arme %d epaulee depuis %llu ms, regard (%.2f %.2f %.2f), arme vue du regard s=(%.3f %.3f %.3f) "
+                       "f=(%.3f %.3f %.3f) u=(%.3f %.3f %.3f)",
+                       gun.kind, gun.readyMs, -look.u.x, -look.u.y, -look.u.z, rel.s.x, rel.s.y, rel.s.z, rel.f.x, rel.f.y,
+                       rel.f.z, rel.u.x, rel.u.y, rel.u.z);
+        }
+    }
+    const GunGrips::Result result = g_gunGrips.Sample(gun.kind, gun.type, rel, gun.readyMs, now);
+    if (result == GunGrips::Result::None)
+        return;
+    const bool final = result == GunGrips::Result::Final;
+    LOG_ENGINE("arme a feu %d (type %d) : orientation du canon %s, s=(%.2f %.2f %.2f) f=(%.2f %.2f %.2f) u=(%.2f %.2f %.2f)",
+               gun.kind, gun.type, final ? "affinee" : "mesuree", rel.s.x, rel.s.y, rel.s.z, rel.f.x, rel.f.y, rel.f.z,
+               rel.u.x, rel.u.y, rel.u.z);
+    if (final)
+        SaveGunMemory(gun.kind, gun.type);
+}
+
+// Orientation de l'arme pour que son canon suive le rayon de visée de la manette
+bool AimedGun(const xr::HandPose& hand, const HeldGun& gun, const XrToSkeleton& map, Axes& out)
+{
+    Axes rel;
+    if (gun.reloading || !hand.aimValid || !config::GetBool(config::Id::GunAlign) || testenv::Disabled("gun_align"))
+        return false;
+    // Pas encore mesurée : disposition relevée sur l'arbalète de Native (canon = f de l'objet) et sur les pistolets
+    // (f à 52 degrés au-dessus du canon)
+    if (!g_gunGrips.Get(gun.kind, gun.type, rel))
+        rel = gun.type == 16 ? Axes{{0, -0.616f, -0.788f, 0}, {0, 0.788f, -0.616f, 0}, {1, 0, 0, 0}}
+                         : Axes{{0, -1, 0, 0}, {0, 0, -1, 0}, {1, 0, 0, 0}};
+    Orientation q = TurnAim({hand.aqx, hand.aqy, hand.aqz, hand.aqw}, config::Get(config::Id::GunPitch),
+                            config::Get(config::Id::GunYaw));
+    q = TurnAim(q, config::Get(config::Id::GunBarrelPitch), config::Get(config::Id::GunBarrelYaw));
+    xr::HandPose aim;
+    aim.qx = q.x, aim.qy = q.y, aim.qz = q.z, aim.qw = q.w;
+    const auto axis = [&](float x, float y, float z) {
+        float ox, oy, oz;
+        QuatAxis(aim, x, y, z, ox, oy, oz);
+        return map.Dir(ox, oy, oz);
+    };
+    // Même disposition que la caméra du jeu : s droite, f haut, u arrière
+    out = ComposeAxes({axis(1, 0, 0), axis(0, 1, 0), axis(0, 0, 1)}, rel);
+    return true;
 }
 
 // Haut du corps de face : les postures du jeu (garde, repos, arc...) tournent le torse de
@@ -394,8 +538,13 @@ Q QFromTo(float ax, float ay, float az, float bx, float by, float bz)
     return {q.x / l, q.y / l, q.z / l, q.w / l};
 }
 bool g_loggedTwoHand = false;
+std::atomic<unsigned long long> g_armsMs{0}; // dernière application du bras de l'arme
 std::atomic<bool> g_twoHandActive{false};
 std::atomic<float> g_twoHandOffset{0}; // position de la main gauche sur l'axe, depuis la main droite (m)
+// Sens de l'axe (droite moins gauche, ou l'inverse), choisi à la prise. Gardé tant que la lame ne pointe
+// pas nettement de l'autre côté : manettes côte à côte, le tremblement retournait l'arme.
+std::atomic<bool> g_twoHandFlipped{false};
+constexpr float kTwoHandFlip = 0.35f; // cosinus, ~20 degrés au-delà de la perpendiculaire
 
 // Fin de la prise à deux mains : la prochaine prise mesure de nouveau la place de la main gauche
 void ReleaseTwoHandGrip()
@@ -417,7 +566,10 @@ bool ApplyTwoHandGrip(xr::HandPose hands[2])
     // Lame de la manette droite : -Z de sa pose grip ; l'axe prend son sens
     float bx, by, bz;
     QuatAxis(r, 0, 0, -1, bx, by, bz);
-    if (dx * bx + dy * by + dz * bz < 0)
+    const float along0 = dx * bx + dy * by + dz * bz;
+    if (!g_twoHandActive || std::fabs(along0) > kTwoHandFlip)
+        g_twoHandFlipped = along0 < 0;
+    if (g_twoHandFlipped)
         dx = -dx, dy = -dy, dz = -dz;
     // Main gauche fixée sur le manche : distance (signée, le long de l'axe) mesurée à la prise
     const float along = (l.px - r.px) * dx + (l.py - r.py) * dy + (l.pz - r.pz) * dz;
@@ -457,6 +609,13 @@ void ApplyArms(rgl::Skeleton* sk, const rgl::Transform& frame, const rgl::Transf
     // Arc, arbalète, arme à feu en visée ou en tir : les mains tiennent l'arme comme dans
     // l'animation du jeu (orientation), les bras suivent toujours les manettes
     const bool animatedGrip = PlayerAimingRangedWeapon();
+    const HeldGun gun = PlayerGun();
+    Axes held;
+    bool aimed = false;
+    if (gun.kind >= 0) {
+        MeasureGun(sk, gun, LookAxes(frame, camera));
+        aimed = hands[1].valid && AimedGun(hands[1], gun, map, held);
+    }
     // Arme à deux mains, gâchette droite tenue : l'arme suit l'axe des deux mains
     if (hands[0].valid && hands[1].valid && xr::IsTwoHandGrip() && PlayerHoldsTwoHandedWeapon())
         ApplyTwoHandGrip(hands);
@@ -468,8 +627,10 @@ void ApplyArms(rgl::Skeleton* sk, const rgl::Transform& frame, const rgl::Transf
     // Côté extérieur de chaque bras dans le repère du personnage : -x à gauche, +x à droite
     if (hands[0].valid)
         SolveArm(sk, rgl::kBoneUpperArmL, hands[0], map, -1.0f, false, animatedGrip);
-    if (hands[1].valid)
-        SolveArm(sk, rgl::kBoneUpperArmR, hands[1], map, 1.0f, true, animatedGrip);
+    if (hands[1].valid) {
+        SolveArm(sk, rgl::kBoneUpperArmR, hands[1], map, 1.0f, true, animatedGrip, aimed ? &held : nullptr);
+        g_armsMs = GetTickCount64();
+    }
     // Centre du bouclier : milieu de l'avant-bras gauche (le bouclier y est accroché)
     if (hands[0].valid) {
         const rgl::Bone& fore = sk->bones[rgl::kBoneForearmL];
@@ -486,13 +647,38 @@ void ApplyArms(rgl::Skeleton* sk, const rgl::Transform& frame, const rgl::Transf
     }
 }
 
+// Squelette assez près de la caméra du jeu pour être celui du joueur en 1re personne (test large)
+bool NearGameCamera(const rgl::Skeleton* sk, const rgl::Transform& frame)
+{
+    float cx, cy, cz;
+    if (!GetGameCameraPosition(cx, cy, cz))
+        return false; // pas encore de caméra : updateBonePositions ne ferait rien non plus
+    const float dx = frame.o.x - cx, dy = frame.o.y - cy, dz = frame.o.z - cz;
+    if (dx * dx + dy * dy + dz * dz < kNearOriginRange * kNearOriginRange)
+        return true;
+    if (!sk->bones || sk->numBones <= rgl::kBoneItemR)
+        return false;
+    const rgl::Vector4 head = rgl::ToParent(frame, sk->bones[rgl::kBoneHead].transform.o);
+    const float hx = head.x - cx, hy = head.y - cy, hz = head.z - cz;
+    return hx * hx + hy * hy + hz * hz < kNearHeadRange * kNearHeadRange;
+}
+
 uintptr_t __fastcall HkFrameMove(rgl::Skeleton* self, float dt, rgl::Transform* frame, void* offset, bool flag)
 {
     if (self && frame) {
-        std::lock_guard lock(g_mutex);
-        if (g_frames.size() > 4096)
-            g_frames.clear(); // squelettes détruits : on repart de zéro
-        g_frames[self] = *frame;
+        if (NearGameCamera(self, *frame)) {
+            std::lock_guard lock(g_mutex);
+            if (g_frames.size() > 4096)
+                g_frames.clear(); // squelettes détruits : on repart de zéro
+            g_nearFilter.Add(self);
+            g_frames[self] = *frame;
+        } else if (g_nearFilter.MayContain(self)) {
+            // Il s'est éloigné (ou collision du filtre) : son ancien repère ne doit plus servir
+            std::lock_guard lock(g_mutex);
+            g_frames.erase(self);
+            if (g_frames.empty())
+                g_nearFilter.Clear();
+        }
     }
     return g_frameMove(self, dt, frame, offset, flag);
 }
@@ -502,6 +688,8 @@ void __fastcall HkUpdateBones(rgl::Skeleton* self)
     g_updateBones(self);
     if (!self || !self->bones || self->numBones <= rgl::kBoneItemR)
         return;
+    if (!g_nearFilter.MayContain(self))
+        return; // loin de la caméra : ce n'est pas le joueur (cas de presque tous les squelettes)
 
     rgl::Transform frame, camera;
     {
@@ -519,6 +707,18 @@ void __fastcall HkUpdateBones(rgl::Skeleton* self)
     const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (dist > kPlayerHeadMaxDistance)
         return;
+    // Au corps à corps, la tête d'un autre soldat passe aussi à moins de 40 cm de la caméra : ses bras
+    // suivaient alors les manettes. Le squelette de l'agent du joueur fait foi, une fois vu à la caméra
+    // (sinon, version de WSE2 aux positions différentes : la tête la plus proche reste le seul critère).
+    const void* player = PlayerSkeleton();
+    if (player == self) {
+        if (!g_playerConfirmed.exchange(true))
+            LOG_ENGINE("squelette du joueur : confirme par son agent");
+    } else if (player && g_playerConfirmed) {
+        if (!g_loggedOther.exchange(true))
+            LOG_ENGINE("squelette d'un autre personnage a %.2f m de la camera : bras laisses au jeu", dist);
+        return;
+    }
     {
         std::lock_guard lock(g_mutex);
         if (!g_loggedPlayer) {
@@ -555,6 +755,7 @@ bool InstallSkeletonHook()
         LOG_ENGINE("bras VR desactives (signature manquante)");
         return false;
     }
+    LoadGunMemory();
     MH_STATUS st = MH_Initialize();
     if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED)
         return false;
@@ -563,6 +764,11 @@ bool InstallSkeletonHook()
     if (Hook(updateBones, &HkUpdateBones, reinterpret_cast<void**>(&g_updateBones), "rglSkeleton::updateBonePositions"))
         g_updateBonesTarget = updateBones;
     return g_frameMoveTarget && g_updateBonesTarget;
+}
+
+bool VrArmsApplied(unsigned withinMs)
+{
+    return GetTickCount64() - g_armsMs < withinMs;
 }
 
 bool GetPlayerShieldCenter(rgl::Vector4& out)

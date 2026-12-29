@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 # Dépendances vcpkg liées statiquement : la DLL est chargée par LoadLibrary depuis
 # build/, Windows ne chercherait pas ses DLL dépendantes à côté d'elle.
 set(VCPKG_TARGET_TRIPLET x64-windows-static CACHE STRING "")
-project(WarbandVR VERSION 0.5.0 LANGUAGES CXX)
+project(WarbandVR VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -58,38 +58,51 @@ add_library(warband_vr SHARED
     src/util/pattern.cpp
     src/util/hook.cpp
     src/util/config.cpp
+    src/util/bindings.cpp
     src/engine/camera_hook.cpp
+    src/engine/gun_grip.cpp
     src/engine/skeleton_hook.cpp
     src/engine/combat_hook.cpp
     src/engine/text_input.cpp
     src/engine/orders.cpp
+    src/engine/escape_menu.cpp
     src/engine/audio_route.cpp
     src/engine/frame_pacing.cpp
     src/engine/true_stereo.cpp
     src/render/d3d9_hook.cpp
     src/render/frame_share.cpp
     src/render/frame_profile.cpp
+    src/render/frame_cost.cpp
     src/render/game_window.cpp
     src/render/ui_redirect.cpp
     src/xr/xr_session.cpp
+    src/xr/eye_check.cpp
+    src/xr/eye_order.cpp
+    src/xr/pacing.cpp
     src/xr/xr_controls.cpp
     src/xr/xr_hands.cpp
     src/xr/xr_keyboard.cpp
     src/xr/xr_radial.cpp
+    src/xr/mapping_view.cpp
+    src/xr/xr_mapping.cpp
     src/xr/gdi_layer.cpp
     src/input/pointer.cpp
+    src/render/msaa_resolve.cpp
+    src/render/game_graphics.cpp
+    src/input/test_script.cpp
+    src/input/sim_hands.cpp
     src/input/dinput_hook.cpp
 )
 target_include_directories(warband_vr PRIVATE src)
 target_compile_options(warband_vr PRIVATE /utf-8 /W4)
-target_link_libraries(warband_vr PRIVATE minhook::minhook OpenXR::openxr_loader d3d11 dxgi dxguid)
+target_link_libraries(warband_vr PRIVATE minhook::minhook OpenXR::openxr_loader d3d11 dxgi dxguid shell32)
 target_compile_definitions(warband_vr PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 
 # Runtime statique : pas besoin d'installer les redistribuables VC++ à côté du jeu
 set_property(TARGET warband_vr PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # Injecteur CLI : lance mb_warband_wse2_x64.exe et y injecte warband_vr.dll
-add_executable(warband_vr_injector injector/main.cpp src/util/config.cpp)
+add_executable(warband_vr_injector injector/main.cpp src/util/config.cpp src/util/bindings.cpp)
 target_include_directories(warband_vr_injector PRIVATE src)
 target_compile_definitions(warband_vr_injector PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(warband_vr_injector PRIVATE /utf-8 /W4)
@@ -99,12 +112,41 @@ set_property(TARGET warband_vr_injector PROPERTY MSVC_RUNTIME_LIBRARY "MultiThre
 add_dependencies(warband_vr_injector warband_vr)
 
 # Outil de configuration : édite warband_vr.ini (réglages partagés avec la DLL)
-add_executable(warband_vr_config WIN32 config_tool/main.cpp config_tool/game_settings.cpp src/util/config.cpp)
+add_executable(warband_vr_config WIN32 config_tool/main.cpp config_tool/game_settings.cpp src/util/config.cpp src/util/bindings.cpp)
 target_include_directories(warband_vr_config PRIVATE src)
 target_compile_definitions(warband_vr_config PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(warband_vr_config PRIVATE /utf-8 /W4)
 target_link_libraries(warband_vr_config PRIVATE comctl32 winhttp comdlg32 shell32)
 set_property(TARGET warband_vr_config PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Ordre des yeux d'une paire de captures (capture_N_oeil_gauche/droit.png), vérifié par
+# tools/smoke_test.ps1 pour les essais sans casque (sur PC : pas dans la compilation croisée)
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(stereo_check tools/stereo_check.cpp)
+    target_compile_options(stereo_check PRIVATE /utf-8 /W4)
+    target_link_libraries(stereo_check PRIVATE ole32 windowscodecs)
+    set_property(TARGET stereo_check PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    # Image affichée par le casque simulé (après reprojection) : roulis affiché et écart vertical entre les yeux
+    add_executable(vr_view tools/vr_view.cpp)
+    target_compile_options(vr_view PRIVATE /utf-8 /W4)
+    target_link_libraries(vr_view PRIVATE ole32 windowscodecs shell32 user32 gdi32)
+    set_property(TARGET vr_view PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+# Tests hors jeu (réglages, logique pure) : cmake --build build --config Release, puis
+# ctest --test-dir build -C Release --output-on-failure
+option(WARBANDVR_TESTS "Tests unitaires hors jeu" ON)
+if(WARBANDVR_TESTS)
+    enable_testing()
+    add_executable(warband_vr_tests tests/unit_tests.cpp src/util/config.cpp src/util/bindings.cpp src/xr/eye_order.cpp
+                   src/xr/mapping_view.cpp src/xr/pacing.cpp src/engine/gun_grip.cpp)
+    target_include_directories(warband_vr_tests PRIVATE src)
+    target_compile_definitions(warband_vr_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(warband_vr_tests PRIVATE /utf-8 /W4)
+    target_link_libraries(warband_vr_tests PRIVATE gdi32 user32)
+    set_property(TARGET warband_vr_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_test(NAME unit_tests COMMAND warband_vr_tests)
+endif()
 
 # Release : optimisation à l'édition de liens entre fichiers (LTO / LTCG) si la chaîne la prend en
 # charge (vérifié par CMake, sinon ignorée), données et fonctions dans des sections séparées pour

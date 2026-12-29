@@ -1,4 +1,5 @@
 #include "util/config.h"
+#include "util/bindings.h"
 
 #include <windows.h>
 
@@ -50,10 +51,12 @@ const Definition kDefs[kCount] = {
       "Runtime utilise par le lanceur. SteamVR : Steam Frame, Index, Vive... Par defaut : celui de Windows "
       "(ex. Meta pour Quest Link). Pris en compte au prochain lancement."}},
     // Affichage
-    {"Display", "roll_mode", kDisplay, {"Roll mode (head tilt)", "Mode de roulis (tete inclinee)"}, Kind::Choice, 0,
+    // Ancienne cle roll_mode (defaut 0) ignoree : elle est ecrite dans tous les fichiers, choisie ou non
+    {"Display", "head_roll", kDisplay, {"Roll mode (head tilt)", "Mode de roulis (tete inclinee)"}, Kind::Choice, 2,
      0, 2, {"Inverted compositor|Compositor|Game", "Compositeur inverse|Compositeur|Jeu"},
-     {"How head tilt is rendered. Inverted compositor: chosen in headset testing.",
-      "Comment l'inclinaison de la tete est rendue. Compositeur inverse : choisi au test casque."}},
+     {"How head tilt is rendered. Game: the world stays level, most comfortable. The others are older methods.",
+      "Comment l'inclinaison de la tete est rendue. Jeu : le monde reste droit, le plus confortable. Les autres "
+      "sont d'anciennes methodes."}},
     {"Display", "screen_distance", kDisplay, {"Virtual screen: distance (m)", "Ecran virtuel : distance (m)"},
      Kind::Float, 2.0f, 0.5f, 10.0f, kNone,
      {"Distance of the menu screen in front of you.", "Distance de l'ecran des menus devant vous."}},
@@ -82,6 +85,15 @@ const Definition kDefs[kCount] = {
       "sustains). Otherwise: fixed limit in images per second.",
       "0 : automatique, cadence reguliere calee sur le casque (2, 1 ou 2/3 images par rafraichissement, selon "
       "ce que le PC tient). Sinon : limite fixe en images par seconde."}},
+    {"Display", "refresh_rate", kDisplay, {"Headset refresh rate (Hz, 0 = headset default)", "Frequence du casque (Hz, 0 = choix du casque)"},
+     Kind::Float, 0.0f, 0.0f, 240.0f, kNone,
+     {"0: the headset decides. Otherwise the closest rate the headset offers is requested (list in the log). "
+      "A rate the game can follow at half speed (e.g. 80 or 90 Hz for a game holding 40 to 45 images per second) "
+      "gives more image pairs per second than 72 Hz. Ignored by headsets that do not offer a choice.",
+      "0 : le casque decide. Sinon, la frequence proposee par le casque la plus proche est demandee (liste dans "
+      "le log). Une frequence que le jeu suit a moitie (ex. 80 ou 90 Hz pour un jeu qui tient 40 a 45 images par "
+      "seconde) donne plus de paires d'images par seconde que 72 Hz. Sans effet sur les casques qui ne proposent "
+      "pas de choix."}},
     {"Display", "immersive_map", kDisplay, {"Immersive campaign map", "Carte de campagne immersive"}, Kind::Bool, 1, 0,
      1, kNone,
      {"The world map is shown in 3D around you, from the game camera: look around, lean in. Its interface "
@@ -101,6 +113,12 @@ const Definition kDefs[kCount] = {
       "your view and stays aligned with the map. 1 = the game's field of view.",
       "Elargit le champ de vue de la camera de la carte : l'interface (boutons, libelles, zone cliquable) "
       "couvre une plus grande part de la vue et reste alignee sur la carte. 1 = champ de vue du jeu."}},
+    {"Display", "map_ui_follow", kDisplay, {"Immersive map: interface follows the headset", "Carte immersive : l'interface suit le casque"},
+     Kind::Bool, 1, 0, 1, kNone,
+     {"The map interface (buttons, date, tooltips) stays in front of you when you turn your head, and you can point at "
+      "any place you look at. Off: it stays where the game's view is, straight ahead.",
+      "L'interface de la carte (boutons, date, infobulles) reste devant vous quand vous tournez la tete, et vous pouvez "
+      "pointer tout endroit que vous regardez. Desactive : elle reste a sa place, droit devant."}},
     // Contrôles
     {"Controls", "turn_speed", kControls, {"Stick turning (degrees/s)", "Rotation au stick (degres/s)"}, Kind::Float,
      143.0f, 10.0f, 720.0f, kNone,
@@ -178,6 +196,32 @@ const Definition kDefs[kCount] = {
      Kind::Float, 110.0f, 10.0f, 150.0f, kNone,
      {"Precision reached at full draw. 100: the character's best accuracy; more: even tighter; less: some spread.",
       "Precision atteinte a pleine allonge. 100 : meilleure precision du personnage ; plus : encore plus serre ; moins : dispersion."}},
+    {"Combat", "haptics", kCombat, {"Controller vibration (0 = off)", "Vibration des manettes (0 = aucune)"},
+     Kind::Float, 1.0f, 0.0f, 1.0f, kNone,
+     {"Strength of the controller vibration when you land a hit, block one or get hit.",
+      "Force de la vibration des manettes quand vous portez un coup, en parez un ou en recevez un."}},
+    {"Combat", "gun_align", kCombat, {"Guns, crossbow: barrel follows the aim", "Armes a feu, arbalete : canon dans l'axe de visee"},
+     Kind::Bool, 1, 0, 1, kNone,
+     {"The barrel always points where the shot goes, in every module. Measured the first time you aim with each weapon. "
+      "Off: the game's own pose while aiming.",
+      "Le canon pointe toujours la ou part le tir, dans tous les modules. Mesure la premiere fois que vous visez avec "
+      "chaque arme. Desactive : pose du jeu pendant la visee."}},
+    {"Combat", "gun_pitch", kCombat, {"Guns: aim angle in the hand, up / down (degrees)", "Armes a feu : angle de visee dans la main, haut / bas (degres)"},
+     Kind::Float, 0.0f, -90.0f, 90.0f, kNone,
+     {"Turns the weapon and its shot together, up (+) or down (-), to suit your grip or a gun stock.",
+      "Tourne l'arme et son tir ensemble, vers le haut (+) ou le bas (-), selon votre prise ou une crosse."}},
+    {"Combat", "gun_yaw", kCombat, {"Guns: aim angle in the hand, left / right (degrees)", "Armes a feu : angle de visee dans la main, gauche / droite (degres)"},
+     Kind::Float, 0.0f, -90.0f, 90.0f, kNone,
+     {"Turns the weapon and its shot together, right (+) or left (-).",
+      "Tourne l'arme et son tir ensemble, vers la droite (+) ou la gauche (-)."}},
+    {"Combat", "gun_barrel_pitch", kCombat, {"Guns: barrel correction, up / down (degrees)", "Armes a feu : correction du canon, haut / bas (degres)"},
+     Kind::Float, 0.0f, -90.0f, 90.0f, kNone,
+     {"If shots do not land where the barrel points: turns the weapon only, not the shot, up (+) or down (-).",
+      "Si les tirs n'arrivent pas la ou pointe le canon : tourne l'arme seule, pas le tir, vers le haut (+) ou le bas (-)."}},
+    {"Combat", "gun_barrel_yaw", kCombat, {"Guns: barrel correction, left / right (degrees)", "Armes a feu : correction du canon, gauche / droite (degres)"},
+     Kind::Float, 0.0f, -90.0f, 90.0f, kNone,
+     {"If shots do not land where the barrel points: turns the weapon only, not the shot, right (+) or left (-).",
+      "Si les tirs n'arrivent pas la ou pointe le canon : tourne l'arme seule, pas le tir, vers la droite (+) ou la gauche (-)."}},
     // Avancé
     {"Advanced", "aim_gain", kAdvanced, {"Aim: servo gain", "Visee : gain de l'asservissement"}, Kind::Float, 0.5f,
      0.05f, 1.0f, kNone,
@@ -193,6 +237,12 @@ const Definition kDefs[kCount] = {
      {"Shows the left eye image to both eyes (no depth). To tell a rendering issue from a display one.",
       "Montre l'image de l'oeil gauche aux deux yeux (sans relief). Pour distinguer un probleme de rendu "
       "d'un probleme d'affichage."}},
+    {"Advanced", "debug_right_image_both_eyes", kAdvanced,
+     {"Diagnostic: right image in both eyes", "Diagnostic : image droite dans les deux yeux"}, Kind::Bool, 0, 0, 1,
+     kNone,
+     {"Shows the right eye image to both eyes (no depth). Ignored if the left image diagnostic is on.",
+      "Montre l'image de l'oeil droit aux deux yeux (sans relief). Ignore si le diagnostic de l'image gauche est "
+      "actif."}},
     {"Advanced", "debug_frame_profile", kAdvanced,
      {"Diagnostic: frame timings in the log", "Diagnostic : temps par image dans le log"}, Kind::Bool, 0, 0, 1,
      kNone,
@@ -374,6 +424,10 @@ bool ReadEntries(const std::string& path, bool presetOnly)
             g_values[i] = kDefs[i].defaultValue;
             continue;
         }
+        // Virgule décimale (« 0,85 ») acceptée : elle donnait 0, ramené au minimum du réglage
+        for (char& c : buf)
+            if (c == ',')
+                c = '.';
         char* end = nullptr;
         const float v = strtof(buf, &end);
         g_values[i] = end != buf ? Clamp(static_cast<Id>(i), v) : kDefs[i].defaultValue;
@@ -442,7 +496,10 @@ std::string DefaultPath()
 
 bool Load(const std::string& path)
 {
-    return ReadEntries(path, false);
+    if (!ReadEntries(path, false))
+        return false;
+    bindings::Read(path); // touches des manettes : hors des préréglages, partagées à part
+    return true;
 }
 
 bool Save(const std::string& path)
@@ -455,6 +512,7 @@ bool Save(const std::string& path)
     fprintf(f, "; WarbandVR settings. Edit with warband_vr_config.exe or by hand.\n");
     fprintf(f, "; The game reloads this file as soon as it changes.\n");
     WriteEntries(f, false);
+    bindings::Write(f);
     fprintf(f, "\n[Tool]\n; Configuration tool language (0 = English, 1 = French)\nlanguage=%d\n",
             lang == Lang::French ? 1 : 0);
     fprintf(f, "; Last preset applied in the configuration tool\npreset=%s\n", preset.c_str());

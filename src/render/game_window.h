@@ -18,6 +18,7 @@ bool ResizeGameWindow(UINT clientWidth, UINT clientHeight);
 // Met la fenêtre du jeu au premier plan : DirectInput ne donne la souris au jeu que s'il a
 // le focus. Renvoie true si le jeu est au premier plan.
 bool BringGameToFront();
+bool GameInFront(); // la fenêtre du jeu est au premier plan (ou inconnue)
 
 // Rotation à la souris : la fenêtre du jeu dépasse l'écran (résolution du casque) et le jeu
 // recentre le curseur en son milieu, souvent hors de l'écran : le curseur bute sur le bord et les

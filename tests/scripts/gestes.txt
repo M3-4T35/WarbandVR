@@ -1,0 +1,79 @@
+# Attaques au geste a la manette simulee : quatre directions, trois fois chacune ; comparer « geste : ... » et
+# « debut de coup du joueur : ... attaque type N » (0 estoc, 1 taille par la droite, 2 par la gauche, 3 par le haut).
+# Ne jamais viser Multiplayer (v = 0.505).
+#   smoke_test.ps1 -Vr -Seconds 120 -Script tests\scripts\gestes.txt -ExpectStereo -Name gestes
+wait 40000
+click 0.146 0.532
+wait 5000
+click 0.415 0.960
+wait 25000
+hand gauche 0 0
+hand droite 0 0
+wait 1000
+# arme de jet -> arme de melee
+press droite a
+wait 1500
+# sans bouclier, la masse d'hast a les quatre directions
+press droite b
+wait 1500
+log == par le haut
+hand droite 0 30 0.18 0.10 -0.35 900
+wait 500
+hand droite 0 -20 0.18 -0.35 -0.45 200
+wait 1500
+log == main vers la gauche
+hand droite 30 0 0.40 -0.20 -0.40 900
+wait 500
+hand droite -30 0 -0.10 -0.20 -0.40 200
+wait 1500
+log == main vers la droite
+hand droite -30 0 -0.10 -0.20 -0.40 900
+wait 500
+hand droite 30 0 0.40 -0.20 -0.40 200
+wait 1500
+log == estoc
+hand droite 0 0 0.18 -0.25 -0.20 900
+wait 500
+hand droite 0 0 0.18 -0.25 -0.65 200
+wait 1500
+log == par le haut
+hand droite 0 30 0.18 0.10 -0.35 900
+wait 500
+hand droite 0 -20 0.18 -0.35 -0.45 200
+wait 1500
+log == main vers la gauche
+hand droite 30 0 0.40 -0.20 -0.40 900
+wait 500
+hand droite -30 0 -0.10 -0.20 -0.40 200
+wait 1500
+log == main vers la droite
+hand droite -30 0 -0.10 -0.20 -0.40 900
+wait 500
+hand droite 30 0 0.40 -0.20 -0.40 200
+wait 1500
+log == estoc
+hand droite 0 0 0.18 -0.25 -0.20 900
+wait 500
+hand droite 0 0 0.18 -0.25 -0.65 200
+wait 1500
+log == par le haut
+hand droite 0 30 0.18 0.10 -0.35 900
+wait 500
+hand droite 0 -20 0.18 -0.35 -0.45 200
+wait 1500
+log == main vers la gauche
+hand droite 30 0 0.40 -0.20 -0.40 900
+wait 500
+hand droite -30 0 -0.10 -0.20 -0.40 200
+wait 1500
+log == main vers la droite
+hand droite -30 0 -0.10 -0.20 -0.40 900
+wait 500
+hand droite 30 0 0.40 -0.20 -0.40 200
+wait 1500
+log == estoc
+hand droite 0 0 0.18 -0.25 -0.20 900
+wait 500
+hand droite 0 0 0.18 -0.25 -0.65 200
+wait 1500
+released

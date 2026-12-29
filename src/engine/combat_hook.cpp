@@ -13,12 +13,14 @@
 // de l'arme = bras VR) et applique ses propres dégâts, qui dépendent de la vitesse de l'arme.
 #include "engine/combat_hook.h"
 #include "engine/camera_hook.h"
+#include "engine/gun_grip.h"
 #include "engine/skeleton_hook.h"
 #include "engine/rgl.h"
 #include "input/dinput_hook.h"
 #include "util/config.h"
 #include "util/log.h"
 #include "util/pattern.h"
+#include "util/test_env.h"
 #include "xr/xr_session.h"
 
 #include <windows.h>
@@ -29,6 +31,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #define LOG_ENGINE(...) ::vrlog::Write("[engine]", __VA_ARGS__)
 
@@ -54,10 +58,49 @@ int g_bowLogs = 0;
 
 uint8_t* PlayerAgent();
 
+// Squelette de l'agent du joueur (mbAgent::m_entity -> rglEntity::m_skeleton), relevé à chaque image
+constexpr int kAgentEntity = 0xAD0;
+constexpr int kEntitySkeleton = 0x108;
+std::atomic<const void*> g_playerSkeleton{nullptr};
+
+// Lecture protégée : sur une autre version de WSE2, ces positions peuvent avoir bougé
+const void* AgentSkeleton(const uint8_t* agent)
+{
+    if (!agent)
+        return nullptr;
+    __try {
+        const auto* entity = *reinterpret_cast<const uint8_t* const*>(agent + kAgentEntity);
+        return entity ? *reinterpret_cast<const void* const*>(entity + kEntitySkeleton) : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+// Le jeu lisse l'imprécision à partir de sa valeur précédente : la nôtre ne doit pas y entrer, sinon les
+// bornes dérivent d'une image à l'autre et l'écart des mains finit par ne plus compter
+const uint8_t* g_bowAgent = nullptr;
+float g_bowGame = 0, g_bowImposed = -1; // valeur du jeu et valeur mise à sa place (-1 : aucune)
+
+void ResetBow(const uint8_t* agent)
+{
+    g_bowAgent = agent;
+    g_bowBest = g_bowWorst = -1;
+}
+
 void __fastcall HkUpdateAccuracy(uint8_t* agent)
 {
+    if (agent != PlayerAgent()) {
+        g_updateAccuracy(agent);
+        return;
+    }
+    if (g_bowImposed >= 0) {
+        float& value = *reinterpret_cast<float*>(agent + kAgentInaccuracy);
+        if (agent == g_bowAgent && value == g_bowImposed)
+            value = g_bowGame;
+        g_bowImposed = -1;
+    }
     g_updateAccuracy(agent);
-    if (!xr::IsBowMode() || !xr::IsDrawing() || agent != PlayerAgent()) {
+    if (!xr::IsBowMode() || !xr::IsDrawing()) {
         g_bowDrawing = false;
         return;
     }
@@ -78,6 +121,8 @@ void __fastcall HkUpdateAccuracy(uint8_t* agent)
     // Au-delà de 100 % : plus serré que la meilleure précision du jeu (jamais négatif)
     const float cap = std::clamp(config::Get(config::Id::BowMaxPrecision) / 100.0f, 0.0f, 1.5f);
     inaccuracy = std::max(0.0f, g_bowBest + (g_bowWorst - g_bowBest) * (1 - t * cap));
+    g_bowGame = game;
+    g_bowImposed = inaccuracy;
 
     const ULONGLONG now = GetTickCount64();
     if (!g_bowDrawing || (g_bowLogs < 60 && now - g_bowLogMs >= 500)) {
@@ -88,6 +133,12 @@ void __fastcall HkUpdateAccuracy(uint8_t* agent)
     }
     g_bowDrawing = true;
 }
+std::atomic<int> g_gunKind{-1};
+std::atomic<int> g_gunType{-1};
+std::atomic<ULONGLONG> g_gunReadyMs{0}, g_gunReloadUntil{0};
+ReadyTimer g_gunReady; // thread de jeu
+constexpr int kPhaseReady = 1, kPhaseReload = 5;
+constexpr ULONGLONG kReloadGapMs = 500; // la phase de rechargement alterne avec 0
 int g_loggedPhase = -1;
 int g_phaseLogs = 0;
 constexpr ULONGLONG kGripAfterShotMs = 1000; // prise de l'animation gardée après le tir
@@ -112,6 +163,11 @@ constexpr char kCheckDefendSig[] = "48 8B C4 44 89 40 18 89 50 10 48 89 48 08 55
 // mbAgent::updateAccuracy : imprécision de visée de l'agent (m_inaccuracy), lissée à chaque frame
 constexpr char kUpdateAccuracySig[] =
     "4C 8B DC 55 53 49 8D 6B ?? 48 81 EC ?? ?? 00 00 48 63 91 98 0A 00 00";
+// mbMission::deliverBlow(attaquant, victime, mbBlow*) : coup appliqué à un agent (mêlée et projectiles).
+// Taille de mbAgent et de la pile laissées libres (elles changent d'une version de WSE2 à l'autre).
+constexpr char kDeliverBlowSig[] = "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC ?? 41 8B F8 41 8B C0 49 8B "
+                                   "D9 4C 8B 49 28 83 E7 0F C1 F8 04 4C 63 D0 48 8B F1 48 69 FF ?? ?? ?? ?? 4B 03 3C D1 "
+                                   "85 D2";
 constexpr char kCheckAttackSig[] = "4C 89 4C 24 20 4C 89 44 24 18 89 54 24 10 48 89 4C 24 08 55 53 56 57 41 54 41 55 "
                                    "41 56 41 57 48 8D AC 24 ?? ?? ?? ?? B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 2B E0 48 C7 85";
 
@@ -172,9 +228,12 @@ struct Blow {                               // mbBlow (début)
     float inflictedDamage;                  // +0x48
     int32_t soakedDamage;                   // +0x4C
     int32_t damageType;                     // +0x50
+    int32_t item[3];                        // +0x54 mbItem
+    void* missile;                          // +0x60
 };
 static_assert(offsetof(Blow, boneNo) == 0x3C);
 static_assert(offsetof(Blow, damageType) == 0x50);
+static_assert(offsetof(Blow, missile) == 0x60);
 
 using UpdateMeleeFn = uintptr_t(__fastcall*)(uint8_t* agent, float dt);
 UpdateMeleeFn g_updateMelee = nullptr;
@@ -231,6 +290,7 @@ ULONGLONG g_viewMapMs = 0; // dernière image de la carte du monde
 bool g_viewChosen = false; // le joueur a changé de vue lui-même avec cet agent
 int g_logged = 0;
 int g_loggedStarts = 0;
+int g_loggedSpent = 0;
 
 // Arme toujours active
 float ActiveStartSpeed() { return config::Get(config::Id::ActiveStartSpeed); } // m/s de la main : la lame frappe
@@ -241,8 +301,15 @@ float PowerPerSpeed() { return config::Get(config::Id::PowerPerSpeed); } // puis
 float MaxPower() { return config::Get(config::Id::MaxPower); }
 bool g_f10Down = false;
 unsigned long long g_playerMeleeCalls = 0, g_lastMeleeLog = 0;
+// Un mouvement de la main = un coup, donné par la lame toujours active ou par l'attaque du jeu que le
+// geste déclenche (elle frappe quelques dixièmes de seconde après la main)
 bool g_swinging = false;
-bool g_swingHit = false; // le mouvement en cours a déjà touché : plus de balayage jusqu'au suivant
+bool g_swingHit = false; // le mouvement en cours a déjà touché : plus rien jusqu'au suivant
+constexpr ULONGLONG kSameGestureMs = 1000; // l'attaque du jeu commencée d'ici là est celle du même geste
+constexpr ULONGLONG kSweepLeadMs = 100;
+ULONGLONG g_sweepHitMs = 0;    // dernier coup porté par la lame toujours active
+bool g_attackSpent = false;    // attaque du jeu en cours sans effet : son geste a déjà touché
+constexpr ULONGLONG kArmsRecentMs = 200;   // bras VR encore appliqués (1re personne)
 
 // Type d'attaque (mbAttack::m_type) : 0 estoc, 1 taille par la droite, 2 par la gauche, 3 par le
 // haut. mbMission::calculateDamage prend les dégâts d'estoc (perçants) pour le type 0 : il doit
@@ -294,6 +361,7 @@ struct Weapon {
 Weapon g_weapon;
 int g_loggedWeaponKind = -2;
 int g_loggedActive = 0;
+int g_loggedReceived = 0;
 
 int PlayerAgentNo()
 {
@@ -301,14 +369,63 @@ int PlayerAgentNo()
     return mission ? *reinterpret_cast<const int32_t*>(mission + kMissionPlayerAgentNo) : -1;
 }
 
+// Coup appliqué à un agent : si c'est le joueur, les deux manettes vibrent (mêlée, flèche, charge).
+// Dans mbBlow, m_agentNo est l'ATTAQUANT : la victime n'est connue qu'ici.
+using DeliverBlowFn = uintptr_t(__fastcall*)(void* mission, int attacker, int victim, Blow* blow);
+DeliverBlowFn g_deliverBlow = nullptr;
+void* g_deliverBlowTarget = nullptr;
+
+uintptr_t __fastcall HkDeliverBlow(void* mission, int attacker, int victim, Blow* blow)
+{
+    const uintptr_t r = g_deliverBlow(mission, attacker, victim, blow);
+    if (victim >= 0 && victim == PlayerAgentNo() && attacker != victim) {
+        // Force selon les dégâts : 0,5 pour une égratignure, 1 à partir de 25 points
+        const float strength = std::clamp(0.5f + (blow ? blow->inflictedDamage : 0.0f) / 50.0f, 0.5f, 1.0f);
+        xr::RequestHaptic(0, strength, 150);
+        xr::RequestHaptic(1, strength, 150);
+        if (g_loggedReceived < 10) {
+            ++g_loggedReceived;
+            LOG_ENGINE("coup recu par le joueur : attaquant %d, degats %.1f%s", attacker,
+                       blow ? blow->inflictedDamage : 0.0f, blow && blow->missile ? " (projectile)" : "");
+        }
+    }
+    return r;
+}
+
+// Le geste a porté : blessure ou parade. L'attaque du jeu touche souvent sans aucun dégât (son animation est
+// au début ou à la fin du coup) : elle ne doit pas empêcher la lame de frapper pendant le même geste.
+bool CountsAsHit(int result, const Blow* blow)
+{
+    constexpr int kHitAgent = 1; // autres résultats : paré, objet du décor...
+    return result != 0 && (result != kHitAgent || !blow || blow->inflictedDamage > 0);
+}
+
 int __fastcall HkCheckAttack(void* self, int agentNo, int32_t* item, void* missile, Blow* blow, Attack* attack,
                              float* out)
 {
     // Pose précédente sentinelle (-2e7) : premier appel d'un coup
     const bool firstOfAttack = attack && attack->prevSword.o.x < -1e6f;
+    const bool playerMelee = !missile && attack && agentNo == PlayerAgentNo();
+    // Coup de la lame depuis le début du geste (la lame est comptée rapide un peu avant la main)
+    if (playerMelee && firstOfAttack && !g_attackSpent && g_sweepHitMs + kSweepLeadMs >= xr::LastSwingStart() &&
+        GetTickCount64() - g_sweepHitMs < kSameGestureMs) {
+        g_attackSpent = true;
+        g_sweepHitMs = 0; // le geste suivant compte de nouveau
+        if (g_loggedSpent < 20) {
+            ++g_loggedSpent;
+            LOG_ENGINE("attaque du jeu sans effet : la lame a deja touche pendant ce geste");
+        }
+    }
+    if (playerMelee && g_attackSpent)
+        return 0;
     const int result = g_checkAttack(self, agentNo, item, missile, blow, attack, out);
-    if (missile || agentNo != PlayerAgentNo() || !attack)
+    if (!playerMelee)
         return result;
+    if (CountsAsHit(result, blow))
+        g_swingHit = true; // la main encore rapide après ce coup ne frappe pas une seconde fois
+    // Coup du joueur qui touche (animation du jeu) : main de l'arme, plus sec s'il est paré
+    if (result != 0)
+        xr::RequestHaptic(1, attack->blocked ? 1.0f : 0.7f, attack->blocked ? 90 : 60);
     if (firstOfAttack && g_loggedStarts < 20) {
         ++g_loggedStarts;
         LOG_ENGINE("debut de coup du joueur : arme %d, attaque type %d, puissance %.2f, maintien %.2f",
@@ -390,6 +507,9 @@ int __fastcall HkCheckDefend(void* self, int agentA, int agentB, void* missile, 
             }
         }
     }
+    // Parade du joueur : bouclier = main gauche, arme = main droite
+    if (agentB == player && result != kDefendNone)
+        xr::RequestHaptic(result == kDefendShield ? 0 : 1, 0.9f, 90);
     if ((agentA == player || agentB == player) && g_loggedDefends < 60) {
         ++g_loggedDefends;
         LOG_ENGINE("defense : agents %d -> %d (joueur %d), projectile %p, mode %d, resultat %d, sortie %.2f, "
@@ -412,6 +532,29 @@ bool PlayerHasShield()
         return false;
     const int kind = *reinterpret_cast<const int32_t*>(agent + kAgentItems + slot * 8);
     return kind >= 0 && *(kinds + kind * kItemKindSize + kItemKindProperties) == kTypeShield;
+}
+
+// État de l'attaque de la lame toujours active, à part de celui du jeu : écrire dans le mbAttack de
+// l'agent pendant que le jeu arme un coup en changeait le type (estoc et coup par le haut comptés comme
+// des tailles, dégâts presque nuls). Le temps d'un appel, on échange les deux contenus dans la structure
+// de l'agent (le masque des agents touchés reste le vecteur du moteur).
+struct SweepState {
+    alignas(16) uint8_t head[offsetof(Attack, hitAgentMaskBegin)]{};
+    std::vector<uint32_t> mask;
+    bool ready = false;
+};
+SweepState g_sweep;
+
+void SwapSweep(Attack* a)
+{
+    uint8_t head[sizeof(g_sweep.head)];
+    memcpy(head, a, sizeof(head));
+    memcpy(a, g_sweep.head, sizeof(head));
+    memcpy(g_sweep.head, head, sizeof(head));
+    const size_t n = a->hitAgentMaskBegin ? a->hitAgentMaskEnd - a->hitAgentMaskBegin : 0;
+    g_sweep.mask.resize(n);
+    for (size_t i = 0; i < n; ++i)
+        std::swap(a->hitAgentMaskBegin[i], g_sweep.mask[i]);
 }
 
 // Début d'un balayage, comme le jeu en début de coup (mbAttack::clear + poses sentinelles)
@@ -444,7 +587,17 @@ uintptr_t __fastcall HkUpdateMelee(uint8_t* agent, float dt)
         return result;
     PollToggle();
     auto* attack = reinterpret_cast<Attack*>(agent + kAgentAttack);
-    const bool gameAttacking = *reinterpret_cast<int32_t*>(agent + kAgentAttackPhase) == 2;
+    const int phase = *reinterpret_cast<int32_t*>(agent + kAgentAttackPhase);
+    const bool gameAttacking = phase == 2;
+    if (testenv::Active()) { // essais sans casque : déroulement de l'attaque du jeu
+        static int lastPhase = -1, lastType = -1;
+        if (phase != lastPhase || (phase && attack->type != lastType))
+            LOG_ENGINE("essai : attaque du jeu, phase %d -> %d, type %d (0 estoc, 1 droite, 2 gauche, 3 haut)", lastPhase,
+                       phase, attack->type);
+        lastPhase = phase, lastType = attack->type;
+    }
+    if (!gameAttacking)
+        g_attackSpent = false;
     ++g_playerMeleeCalls;
     const unsigned long long now = GetTickCount64();
     if (now - g_lastMeleeLog > 10000) {
@@ -453,31 +606,48 @@ uintptr_t __fastcall HkUpdateMelee(uint8_t* agent, float dt)
         g_lastMeleeLog = now;
     }
     const Weapon weapon = ReadWeapon(agent);
-    if (!xr::IsAlwaysActive() || input::ClassicMode() || gameAttacking || weapon.item[0] < 0 ||
-        !IsMelee(weapon.type)) {
-        g_swinging = false;
+    if (!xr::IsAlwaysActive() || input::ClassicMode() || weapon.item[0] < 0 || !IsMelee(weapon.type) ||
+        !VrArmsApplied(kArmsRecentMs)) { // 3e personne : l'arme suit l'animation, pas la main
+        g_swinging = g_swingHit = false;
         return result;
     }
     const float speed = xr::GetBladeSpeed();
     if (!g_swinging && speed >= ActiveStartSpeed()) {
         g_swinging = true;
         g_swingHit = false;
-        StartSweep(attack);
+        g_sweep.ready = false;
     } else if (g_swinging && speed < ActiveEndSpeed()) {
         g_swinging = false;
         g_swingHit = false;
-        StartSweep(attack); // prêt pour le prochain mouvement
         return result;
     }
     // Un seul coup par mouvement, comme une attaque du jeu : sinon la lame qui traverse le corps
-    // touche à chaque image, en petits coups presque sans dégâts
-    if (!g_swinging || g_swingHit)
+    // touche à chaque image, en petits coups presque sans dégâts. Pendant le coup du jeu, c'est lui
+    // qui frappe.
+    if (gameAttacking)
+        g_sweep.ready = false; // la trajectoire reprendra de zéro après
+    if (!g_swinging || g_swingHit || gameAttacking)
         return result;
+    // checkAttackCollision lit les poses de l'arme sans les calculer : le jeu les range à chaque image dans
+    // l'attaque de l'agent (poses invalides juste après un changement d'arme)
+    const rgl::Transform blade = attack->curSword;
+    if (blade.o.x <= kSentinel / 2) {
+        g_sweep.ready = false;
+        return result;
+    }
+    SwapSweep(attack);
+    if (!g_sweep.ready)
+        StartSweep(attack);
+    g_sweep.ready = true;
+    attack->prevSword = attack->curSword;
+    attack->curSword = blade;
+    if (attack->prevSword.o.x <= kSentinel / 2) { // première image du mouvement : pas encore de trajet
+        SwapSweep(attack);
+        return result;
+    }
     attack->power = std::min(MaxPower(), std::max(1.0f, speed * PowerPerSpeed()));
-    // Direction du coup d'après le dernier déplacement de la lame (le jeu recopie cur dans prev
-    // au début de l'appel : ce sont les poses de l'image précédente)
-    if (attack->prevSword.o.x > kSentinel / 2 && attack->curSword.o.x > kSentinel / 2)
-        attack->type = AttackTypeFromMotion(attack->prevSword, attack->curSword, attack->type);
+    // Direction du coup d'après le dernier déplacement de la lame
+    attack->type = AttackTypeFromMotion(attack->prevSword, attack->curSword, attack->type);
 
     alignas(16) uint8_t blow[0x200]{};
     float out = 0;
@@ -492,16 +662,24 @@ uintptr_t __fastcall HkUpdateMelee(uint8_t* agent, float dt)
                                   reinterpret_cast<Blow*>(blow), attack, &out);
     if (progress)
         *progress = savedProgress;
-    if (hit != 0)
+    const int32_t type = attack->type;
+    const float power = attack->power;
+    SwapSweep(attack); // état du jeu remis
+    if (hit != 0) {
         g_swingHit = true;
+        if (CountsAsHit(hit, reinterpret_cast<const Blow*>(blow)))
+            g_sweepHitMs = GetTickCount64();
+    }
+    if (hit != 0) // arme toujours active : choc proportionnel à la puissance (1..4)
+        xr::RequestHaptic(1, std::min(1.0f, 0.4f + 0.15f * power), 60);
     if (hit != 0 && g_loggedActive < 40) {
         ++g_loggedActive;
         static const char* const kTypes[] = {"estoc", "taille droite", "taille gauche", "par le haut"};
         const Blow* b = reinterpret_cast<const Blow*>(blow);
         LOG_ENGINE("arme active : resultat %d, agent %d os %d, %s, degats bruts %.1f infliges %.1f (lame %.1f m/s, "
                    "puissance %.1f)",
-                   hit, b->agentNo, b->boneNo, attack->type >= 0 && attack->type < 4 ? kTypes[attack->type] : "?",
-                   b->rawDamage, b->inflictedDamage, speed, attack->power);
+                   hit, b->agentNo, b->boneNo, type >= 0 && type < 4 ? kTypes[type] : "?", b->rawDamage,
+                   b->inflictedDamage, speed, power);
     }
     return result;
 }
@@ -523,6 +701,16 @@ bool PlayerHoldsMeleeWeapon()
     return g_meleeHeld;
 }
 
+const void* PlayerSkeleton()
+{
+    return g_playerSkeleton.load(std::memory_order_relaxed);
+}
+
+HeldGun PlayerGun()
+{
+    return {g_gunKind, g_gunType, g_gunReadyMs, GetTickCount64() < g_gunReloadUntil};
+}
+
 bool PlayerAimingRangedWeapon()
 {
     return g_rangedAiming;
@@ -531,7 +719,10 @@ bool PlayerAimingRangedWeapon()
 void UpdatePlayerWeapon()
 {
     const uint8_t* agent = PlayerAgent();
+    g_playerSkeleton.store(AgentSkeleton(agent), std::memory_order_relaxed);
     const Weapon w = agent ? ReadWeapon(agent) : Weapon{};
+    if (agent != g_bowAgent || w.item[0] != g_weapon.item[0])
+        ResetBow(agent); // autre personnage ou autre arc : bornes de précision à remesurer
     g_weapon = w;
     g_meleeHeld = w.item[0] >= 0 && IsMelee(w.type);
     g_twoHandedHeld = w.item[0] >= 0 && (w.type == kTypeTwoHanded || w.type == kTypePolearm);
@@ -591,6 +782,14 @@ void UpdatePlayerWeapon()
     if (ranged && phase != 0)
         g_gripUntilMs = now + kGripAfterShotMs;
     g_rangedAiming = ranged && now < g_gripUntilMs;
+    const int gunKind = gun && w.type != kTypeThrown ? w.item[0] : -1;
+    g_gunReadyMs = g_gunReady.Update(gunKind >= 0 && phase == kPhaseReady, gunKind != g_gunKind || phase == kPhaseReload, now);
+    if (gunKind != g_gunKind)
+        g_gunReloadUntil = 0;
+    if (gunKind >= 0 && phase == kPhaseReload)
+        g_gunReloadUntil = now + kReloadGapMs;
+    g_gunType = w.type;
+    g_gunKind = gunKind;
     if (ranged && phase != g_loggedPhase && g_phaseLogs < 40) {
         LOG_ENGINE("arme a distance : phase d'attaque %d", phase);
         ++g_phaseLogs;
@@ -675,6 +874,20 @@ bool InstallCombatHook()
         }
     }
 
+    // Coup reçu par le joueur (vibrations) : optionnel
+    void* deliverBlow = pattern::Find("mbMission::deliverBlow", kDeliverBlowSig);
+    if (deliverBlow) {
+        st = MH_CreateHook(deliverBlow, &HkDeliverBlow, reinterpret_cast<void**>(&g_deliverBlow));
+        if (st == MH_OK)
+            st = MH_EnableHook(deliverBlow);
+        if (st == MH_OK) {
+            g_deliverBlowTarget = deliverBlow;
+            LOG_ENGINE("mbMission::deliverBlow detourne (vibration du coup recu)");
+        } else {
+            MH_RemoveHook(deliverBlow);
+        }
+    }
+
     void* updateAccuracy = pattern::Find("mbAgent::updateAccuracy", kUpdateAccuracySig);
     if (updateAccuracy) {
         st = MH_CreateHook(updateAccuracy, &HkUpdateAccuracy, reinterpret_cast<void**>(&g_updateAccuracy));
@@ -715,6 +928,11 @@ void RemoveCombatHook()
         MH_DisableHook(g_checkDefendTarget);
         MH_RemoveHook(g_checkDefendTarget);
         g_checkDefendTarget = nullptr;
+    }
+    if (g_deliverBlowTarget) {
+        MH_DisableHook(g_deliverBlowTarget);
+        MH_RemoveHook(g_deliverBlowTarget);
+        g_deliverBlowTarget = nullptr;
     }
     if (g_updateMeleeTarget) {
         MH_DisableHook(g_updateMeleeTarget);

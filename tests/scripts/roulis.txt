@@ -1,0 +1,42 @@
+# Bataille personnalisee, tete penchee / relevee, trois modes de roulis (Display.head_roll : 0 compositeur
+# inverse, 1 compositeur, 2 jeu) puis ecrans inclines : image affichee par le casque a chaque pose
+# (smoke_test.ps1 -Vr -Views -Script tests\scripts\roulis.txt -Seconds 190)
+# (ne jamais viser Multiplayer, juste au-dessus de Custom Battle : v = 0.505)
+wait 40000
+click 0.146 0.532
+wait 5000
+click 0.415 0.960
+wait 22000
+set Display.head_roll 0
+view ref_1
+head 20
+view r20_m0
+set Display.head_roll 1
+view r20_m1
+set Display.head_roll 2
+view r20_m2
+head 0
+view ref_2
+view droit_m2
+head -30 -20 15
+view r30_bas_m2
+set Display.head_roll 1
+view r30_bas_m1
+set Display.head_roll 0
+view r30_bas_m0
+head 0
+view ref_3
+cant 10
+view incl_droit_m0
+head 0 -25
+view incl_bas_m0
+set Display.head_roll 1
+view incl_bas_m1
+set Display.head_roll 2
+view incl_bas_m2
+cant 0
+view bas_m2
+set Display.head_roll 0
+head 0
+view ref_4
+wait 500

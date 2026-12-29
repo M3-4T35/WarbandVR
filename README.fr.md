@@ -203,13 +203,14 @@ prochain lancement, pour les modules qui proposent cette langue.
 | | **Module** (modules installés et du Steam Workshop) | Native |
 | | Afficher le lanceur au démarrage | Oui |
 | | **Runtime VR (OpenXR)** : par défaut de Windows / SteamVR | Par défaut de Windows |
-| Affichage | Mode de roulis (tête inclinée) | Compositeur inversé |
+| Affichage | Mode de roulis (tête inclinée) | Jeu |
 | | Écran virtuel : distance / largeur | 2 m / 2,4 m |
 | | HUD : distance / largeur | 4 m / 46,9° |
 | | Fenêtre du jeu à la résolution du casque | Oui |
 | | **Échelle de rendu** (résolution par œil / résolution recommandée) | 1 |
 | | Limite d'images du jeu (0 = automatique, calée sur le casque) | 0 |
-| | **Carte de campagne immersive** / sa distance / taille de l'interface | Oui / 1 m / 1,5 |
+| | Fréquence du casque (0 = choix du casque ; ignorée s'il n'en propose pas) | 0 |
+| | **Carte de campagne immersive** / sa distance / taille de l'interface / l'interface suit le casque | Oui / 1 m / 1,5 / Oui |
 | Contrôles | Rotation au stick (degrés/s) | 143 |
 | | **Mode de rotation** : continue / par crans | Continue |
 | | Rotation par crans : cran | 30° |
@@ -227,6 +228,10 @@ prochain lancement, pour les modules qui proposent cette langue.
 | | Torse de face (armes de mêlée) | Oui |
 | | Arc : allonge complète (écart des mains) | 0,5 m |
 | | Arc : précision maximale | 110 % |
+| | Vibration des manettes (0 = aucune) | 1 |
+| | Armes à feu, arbalète : canon dans l'axe de visée | Oui |
+| | Armes à feu : angle de visée dans la main, haut / bas et gauche / droite (tourne l'arme et son tir, par exemple pour une crosse) | 0° / 0° |
+| | Armes à feu : correction du canon, haut / bas et gauche / droite (tourne l'arme seule, si les tirs n'arrivent pas là où elle pointe) | 0° / 0° |
 | Avancé | Visée : gain de l'asservissement | 0,5 |
 | | **Vraie stéréo** | Oui |
 | | Écran virtuel dessiné avec les manettes : auto (SteamVR) / toujours / jamais | Auto |
@@ -239,6 +244,27 @@ prochain lancement, pour les modules qui proposent cette langue.
 Les commandes sont données pour les manettes **Meta Touch**. Les Valve Index, HTC Vive et
 Windows Mixed Reality ont des associations équivalentes. SteamVR présente les manettes du
 Steam Frame comme des Touch, et permet aussi de réassigner les boutons.
+
+Les manettes Vive et Windows Mixed Reality n'ont pas de bouton libre pour les ordres : **clic du pavé
+/ stick gauche** (appui court) pour ouvrir le menu des ordres, tenu 1 s pour changer la source du
+réticule. Sur la Vive, ce menu propose aussi « Quitter (Tab) ».
+
+### Voir et modifier les touches
+
+Ouvrez le menu Échap du jeu (bouton X ou Menu), en bataille, en ville ou sur la carte de campagne, et
+regardez à **droite de l'écran** : un panneau donne la commande de chaque bouton de vos manettes.
+
+- Visez une commande et appuyez sur la gâchette pour en choisir une autre. *Appui* et *Appui long* sont
+  deux commandes distinctes ; l'onglet *Menus et carte* a les siennes. En jaune : différent du défaut.
+- Le changement agit tout de suite et il est enregistré dans `warband_vr.ini`. **Annuler** défait le
+  dernier changement, **Tout par défaut** remet toutes les touches d'origine.
+- **Exporter** écrit un fichier à partager dans le dossier `warband_vr_mappings`, à côté de
+  `warband_vr.ini`. Pour utiliser celui de quelqu'un d'autre, mettez-le dans ce dossier puis **Importer**.
+- Un bouton garde toujours Échap, qui ouvre ce panneau.
+
+Le lanceur propose la même chose dans son onglet **Touches** (Exporter et Importer y ouvrent une fenêtre
+de fichiers). Les préréglages ne contiennent pas les touches. Les tableaux ci-dessous donnent les touches
+par défaut.
 
 ### Menus, inventaire (écran virtuel)
 
@@ -261,7 +287,8 @@ apparaît sous l'écran, dans la disposition de votre clavier Windows.
 La carte de campagne est affichée **en 3D autour de vous**, depuis la caméra du jeu : droit devant,
 la vue habituelle du jeu ; tournez la tête pour regarder autour, penchez-vous pour vous approcher
 (la carte ressemble à une maquette, sa taille suit le zoom du jeu). L'interface de la carte (boutons,
-date, infobulles) flotte devant vous, alignée sur la carte : **pointez un endroit de la carte** et
+date, infobulles) flotte devant vous, alignée sur la carte, et suit votre tête (*L'interface suit le
+casque* ; désactivé : elle reste droit devant) : **pointez un endroit de la carte** et
 appuyez sur la gâchette pour y aller, exactement comme à la souris. Les boutons sont ceux de l'écran
 virtuel (stick haut / bas = zoom, gauche / droite = rotation de la caméra). Désactivable dans les
 réglages (*Carte de campagne immersive*) : la carte reste alors sur l'écran virtuel.
@@ -281,7 +308,7 @@ il a provoqué des saccades sur le Steam Frame en autonome). Dès que la souris 
 
 Un bouton, une gâchette ou un stick des manettes revient aux commandes VR.
 
-### Combat, villes, déplacements
+### Combat, villes, déplacements (par défaut)
 
 | Main gauche | Action |
 |---|---|
@@ -312,7 +339,7 @@ Un bouton, une gâchette ou un stick des manettes revient aux commandes VR.
 | Épée à deux mains, arme d'hast | Pareil, et en plus : **gâchette droite tenue** pour tenir l'arme à deux mains. Elle suit alors l'axe de vos deux manettes (du côté où pointe la manette droite), la main gauche se pose sur la poignée |
 | Bouclier | Suit la main gauche ; il pare tout ce qui le touche, sans tenir la défense |
 | Arc | Gâchette ou poignée droite tenue = bander, relâchée = tirer. La flèche suit l'axe de vos **deux mains** ; plus elles sont écartées, plus le tir est précis |
-| Arbalète, pistolet, mousquet, armes de jet | Gâchette ou poignée droite tenue = viser, relâchée = tirer ou lancer. Le réticule passe automatiquement sur la main droite. Pas de tir au geste |
+| Arbalète, pistolet, mousquet, armes de jet | Gâchette ou poignée droite tenue = viser, relâchée = tirer ou lancer. Le réticule passe automatiquement sur la main droite, et le canon des armes à feu et des arbalètes pointe là où part le tir, dans tous les modules (mesuré la première fois que vous visez avec un type d'arme, puis gardé dans `warband_vr_guns.ini`). Pas de tir au geste |
 
 ### Menu radial des ordres (clic du stick gauche)
 
@@ -347,10 +374,13 @@ en campagne, pas en bataille personnalisée.
   - **rendu alterné** (*Vraie stéréo* désactivée) : un œil par image du jeu, deux images par
     rafraîchissement du casque, avec la même pose de tête pour les deux yeux d'une paire.
 - **Cadence** calée sur le casque : une paire d'images par rafraîchissement ; si la machine ne
-  suit pas, une paire toutes les 2 ou 3 rafraîchissements, avec des essais réguliers pour
-  remonter dès que possible. La limite d'images des options du jeu est ignorée en VR.
+  suit pas, une paire tous les 2 ou 3 rafraîchissements. Les paires sont calées pour arriver au
+  milieu d'un rafraîchissement, ce qui évite les paires sautées ou répétées, et une cadence plus
+  haute est réessayée quand le temps de rendu mesuré le permet. La limite d'images des options du
+  jeu est ignorée en VR.
 - **Résolution** : la fenêtre du jeu prend la résolution recommandée par le casque,
   multipliée par l'*échelle de rendu*.
+- **Touches des manettes modifiables**, visibles et modifiables dans le casque, à côté du menu Échap du jeu.
 - **HUD** (santé, munitions, noms) sur un plan lié à la tête, lisible et sans dédoublement.
 - **Menus** : écran virtuel fixe, pointeur laser, manettes affichées en 3D, clavier virtuel.
 - **Corps VR** : en 1re personne (vue par défaut au début de chaque mission), les bras du
@@ -365,6 +395,7 @@ en campagne, pas en bataille personnalisée.
 - **Ordres** : menu radial universel, « tenez cette position » au drapeau.
 - **Son** : envoyé sur la sortie audio du casque, donnée par le runtime (Meta) ou sortie par
   défaut (SteamVR).
+- **Vibration des manettes** quand vous portez un coup, en parez un ou en recevez un.
 - **Confort** : recentrage, rotation continue ou par crans.
 - **Lanceur** : module (dont Steam Workshop), langue du jeu, préréglages, réglages VR et
   graphismes de Warband.
@@ -378,8 +409,12 @@ en campagne, pas en bataille personnalisée.
   est tenue ; pour les coups au geste, le jeu joue toujours ses propres animations.
 - **Vraie stéréo** (activée par défaut) : validée sur le Steam Frame en autonome et sur PC avec
   le Steam Frame en streaming. Si un œil a l'air faux, désactivez-la (rendu alterné).
-- **Cadence par paires et vraie stéréo** : validées sur le Steam Frame en autonome et en
-  streaming ; pas encore revalidées au Quest 2.
+- **Cadence par paires et vraie stéréo** : validées sur le Steam Frame en streaming ; la version
+  0.6.0 n'a pas encore été essayée au Quest 2 ni sur le Steam Frame en autonome.
+- **Antialiasing du jeu (MSAA)** (*Antialiasing* des options vidéo du jeu, pas le FXAA du
+  lanceur) : pris en charge depuis la 0.6.0. Avant, il inversait les yeux dès qu'un post-effet
+  était actif (HDR, effets de profondeur, FXAA) et masquait le HUD sinon. Vérifié au casque simulé
+  seulement.
 - **Mode clavier souris + casque VR** (expérimental) : validé sur PC seulement ; il a provoqué des
   saccades sur le Steam Frame en autonome.
 - **Synchronisation GPU allégée** (activée dans le préréglage Steam Frame) : si l'écran virtuel ne se met

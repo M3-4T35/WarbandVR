@@ -200,13 +200,14 @@ for the modules that provide that language.
 | | **Module** (installed and Steam Workshop modules) | Native |
 | | Show the launcher at startup | Yes |
 | | **VR runtime (OpenXR)**: Windows default / SteamVR | Windows default |
-| Display | Roll mode (head tilt) | Inverted compositor |
+| Display | Roll mode (head tilt) | Game |
 | | Virtual screen: distance / width | 2 m / 2.4 m |
 | | HUD: distance / width | 4 m / 46.9° |
 | | Game window at headset resolution | Yes |
 | | **Render scale** (resolution per eye / recommended resolution) | 1 |
 | | Game frame rate limit (0 = automatic, locked to the headset) | 0 |
-| | **Immersive campaign map** / its distance / interface size | Yes / 1 m / 1.5 |
+| | Headset refresh rate (0 = the headset decides; ignored if it offers no choice) | 0 |
+| | **Immersive campaign map** / its distance / interface size / interface follows the headset | Yes / 1 m / 1.5 / Yes |
 | Controls | Stick turning (degrees/s) | 143 |
 | | **Stick turning mode**: smooth / snap | Smooth |
 | | Snap turning: step | 30° |
@@ -224,6 +225,10 @@ for the modules that provide that language.
 | | Torso facing forward (melee weapons) | Yes |
 | | Bow: full draw (distance between hands) | 0.5 m |
 | | Bow: maximum precision | 110 % |
+| | Controller vibration (0 = off) | 1 |
+| | Guns, crossbow: barrel follows the aim | Yes |
+| | Guns: aim angle in the hand, up / down and left / right (turns the weapon and its shot, e.g. for a gun stock) | 0° / 0° |
+| | Guns: barrel correction, up / down and left / right (turns the weapon only, if shots do not land where it points) | 0° / 0° |
 | Advanced | Aim: servo gain | 0.5 |
 | | **True stereo** | Yes |
 | | Virtual screen drawn with the controllers: auto (SteamVR) / always / never | Auto |
@@ -236,6 +241,26 @@ for the modules that provide that language.
 Controls are given for **Meta Touch** controllers. Valve Index, HTC Vive and Windows Mixed
 Reality controllers have equivalent bindings. SteamVR presents the Steam Frame controllers as
 Touch controllers, and also lets you remap the buttons.
+
+Vive and Windows Mixed Reality controllers have no spare button for orders: **click the left
+trackpad / stick** (short press) to open the orders menu, hold it for 1 s to change the crosshair
+source. On the Vive, that menu also has "Leave (Tab)".
+
+### See and change the buttons
+
+Open the game's Escape menu (X or Menu button), in a battle, a town or on the campaign map, and
+look to the **right of the screen**: a panel lists the command of each button of your controllers.
+
+- Point at a command and pull the trigger to choose another one. *Press* and *Long press* are two
+  separate commands; the *Menus and map* tab has its own. Commands in yellow differ from the default.
+- Changes apply at once and are saved in `warband_vr.ini`. **Undo** cancels the last change,
+  **Reset to default** brings all the original buttons back.
+- **Export** writes a file to share in the `warband_vr_mappings` folder, next to `warband_vr.ini`.
+  To use someone else's file, put it in that folder and choose **Import**.
+- One button always keeps Escape, which opens this panel.
+
+The launcher has the same thing in its **Buttons** tab (Export and Import there open a file window).
+Presets do not contain the buttons. The tables below are the default buttons.
 
 ### Menus, inventory (virtual screen)
 
@@ -258,7 +283,8 @@ under the screen, in your Windows keyboard layout.
 The campaign map is shown **in 3D around you**, from the game camera: looking straight ahead
 gives the game's usual view, turn your head to look around, lean in to get closer (the map looks
 like a scale model; its size follows the game zoom). The map interface (buttons, date, tooltips)
-floats in front of you, aligned with the map: **point at a place on the map** and pull the trigger
+floats in front of you, aligned with the map, and follows your head (*Interface follows the headset*;
+off: it stays straight ahead): **point at a place on the map** and pull the trigger
 to travel there, exactly as with the mouse. The same buttons as the virtual screen apply (stick up
 / down = zoom, left / right = rotate the camera). Off in the settings (*Immersive campaign map*):
 the map stays on the virtual screen. *Interface size* widens the map camera's field of view: the
@@ -277,7 +303,7 @@ it caused stutter on the Steam Frame standalone). As soon as the mouse or keyboa
 
 A button, trigger or stick of a controller switches back to VR controls.
 
-### Combat, towns, walking
+### Combat, towns, walking (default)
 
 | Left hand | Action |
 |---|---|
@@ -308,7 +334,7 @@ A button, trigger or stick of a controller switches back to VR controls.
 | Two-handed sword, polearm | Same, plus: **hold the right trigger** to grip with both hands. The weapon then follows the axis of your two controllers (pointing where the right controller points), the left hand lies on the handle |
 | Shield | Follows the left hand; it blocks whatever touches it, without holding block |
 | Bow | Hold the right trigger or grip to draw, release to shoot. The arrow follows the axis of your **two hands**; the further apart they are, the more accurate the shot |
-| Crossbow, pistol, musket, throwing weapons | Hold the right trigger or grip to aim, release to shoot or throw. The crosshair automatically moves to the right hand. No gesture firing |
+| Crossbow, pistol, musket, throwing weapons | Hold the right trigger or grip to aim, release to shoot or throw. The crosshair automatically moves to the right hand, and the barrel of guns and crossbows points where the shot goes, in every module (measured the first time you aim with a type of weapon, then kept in `warband_vr_guns.ini`). No gesture firing |
 
 ### Radial order menu (left stick click)
 
@@ -341,10 +367,12 @@ campaign, not in custom battles.
   - **alternate-eye rendering** (*True stereo* off): one eye per game frame, two frames per
     headset refresh, with the same head pose for both eyes of a pair.
 - **Frame pacing** locked to the headset: one image pair per refresh; if the machine cannot
-  keep up, one pair every 2 or 3 refreshes, with regular attempts to go back up as soon as
-  possible. The frame rate limit of the game options is ignored in VR.
+  keep up, one pair every 2 or 3 refreshes. Pairs are timed to arrive halfway between two
+  refreshes, to avoid skipped or repeated pairs, and a higher pace is tried again when the
+  measured rendering time allows it. The frame rate limit of the game options is ignored in VR.
 - **Resolution**: the game window takes the resolution recommended by the headset, times the
   *render scale*.
+- **Remappable controller buttons**, seen and changed in the headset, next to the game's Escape menu.
 - **HUD** (health, ammo, names) on a head-locked plane, readable and without double vision.
 - **Menus**: fixed virtual screen, laser pointer, controllers shown in 3D, virtual keyboard.
 - **VR body**: in first person (the default view at the start of every mission), the
@@ -358,6 +386,7 @@ campaign, not in custom battles.
 - **Orders**: universal radial menu, "hold this position" with the flag.
 - **Sound**: sent to the headset's audio output, given by the runtime (Meta) or the default
   output (SteamVR).
+- **Controller vibration** when you land a hit, block one or get hit.
 - **Comfort**: recentering, smooth or snap turning.
 - **Launcher**: module (Steam Workshop included), game language, presets, VR settings and
   Warband graphics.
@@ -371,8 +400,11 @@ campaign, not in custom battles.
   held; the game still plays its own one-handed or two-handed animations for gesture attacks.
 - **True stereo** (on by default): validated on the standalone Steam Frame and on PC with the
   streamed Steam Frame. If an eye looks wrong, turn it off (alternate-eye rendering).
-- **Pair-based pacing and true stereo**: validated on the standalone and streamed Steam Frame;
-  not yet revalidated on the Quest 2.
+- **Pair-based pacing and true stereo**: validated on the streamed Steam Frame; the 0.6.0 version
+  has not been tried on the Quest 2 or on the standalone Steam Frame yet.
+- **Game antialiasing (MSAA)** (*Antialiasing* in the game's video options, not the launcher's
+  FXAA): supported since 0.6.0. Before, it swapped the eyes as soon as a post effect was on (HDR,
+  depth effects, FXAA) and hid the HUD otherwise. Checked with a simulated headset only.
 - **Keyboard + mouse + VR headset mode** (experimental): validated on PC only; it caused stutter on
   the standalone Steam Frame.
 - **Lighter GPU synchronization** (on in the Steam Frame preset): if the virtual screen stops

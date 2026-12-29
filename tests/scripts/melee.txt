@@ -1,0 +1,201 @@
+# Bataille personnalisee : le joueur va au contact puis frappe au geste dans toutes les directions (coups portes,
+# un seul par geste). Ne jamais viser Multiplayer (v = 0.505).
+#   smoke_test.ps1 -Vr -Seconds 170 -Script tests\scripts\melee.txt -ExpectStereo -ExpectBlade -Name melee
+wait 40000
+click 0.146 0.532
+wait 5000
+click 0.415 0.960
+wait 25000
+hand gauche 0 0
+hand droite 0 0
+wait 1000
+press droite a
+wait 1000
+press droite b
+wait 1000
+stick gauche 0 1 35000
+# tourner sur place en balayant de gauche a droite : la lame finit par rencontrer les ennemis autour
+stick droite 0.5 0
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+hand droite 50 0 0.40 -0.20 -0.45 250
+wait 350
+hand droite -50 0 -0.20 -0.20 -0.45 250
+wait 350
+stick droite 0 0
+wait 300
+released

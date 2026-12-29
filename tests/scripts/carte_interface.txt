@@ -1,0 +1,138 @@
+# Interface de la carte qui suit le casque (map_ui_follow) : campagne_carte.txt jusqu'a la carte, puis tete tournee.
+# Vues a regarder : l'interface reste devant le regard, les noms restent sur les villes ; puis visee comparee au point affiche.
+#   smoke_test.ps1 -Vr -VrHz 72 -Views -Seconds 298 -Script tests\scripts\carte_interface.txt -Name carte_interface
+wait 36000
+# Start a new game, puis Continue / Male / choix de l'histoire
+click 0.146 0.451
+wait 6000
+click 0.335 0.67
+wait 1500
+click 0.335 0.67
+wait 1500
+click 0.335 0.67
+wait 1500
+click 0.335 0.67
+wait 1500
+click 0.335 0.67
+wait 1500
+click 0.335 0.67
+wait 1500
+click 0.335 0.67
+wait 1500
+wait 2000
+# Quitter sans sauver, conseil, nom
+click 0.473 0.641
+wait 1500
+click 0.49 0.641
+wait 1500
+click 0.5 0.051
+wait 500
+text Essai
+wait 1000
+# Points a depenser (Done reste grise sinon)
+click 0.222 0.692
+click 0.222 0.692
+click 0.222 0.692
+click 0.222 0.692
+click 0.644 0.341
+click 0.644 0.341
+click 0.644 0.341
+click 0.644 0.341
+click 0.644 0.364
+click 0.644 0.364
+click 0.947 0.485
+click 0.947 0.485
+click 0.947 0.485
+click 0.947 0.485
+click 0.947 0.485
+click 0.947 0.485
+click 0.947 0.485
+click 0.947 0.485
+click 0.947 0.485
+click 0.947 0.485
+wait 500
+click 0.916 0.952
+wait 4000
+# Visage : conseil, Done
+click 0.49 0.641
+wait 1500
+click 0.437 0.901
+wait 6000
+# Caravane pour Praven, puis combat de rue (joueur immobile : battu en ~30 s)
+click 0.335 0.67
+wait 5000
+click 0.335 0.67
+wait 8000
+click 0.335 0.67
+wait 52000
+click 0.335 0.67
+wait 10000
+# Maison du marchand : aller vers lui, lui parler, refuser, sortir
+head 0 0 132
+wait 1500
+key 0x11 1900
+wait 700
+key 0x21 200
+wait 3000
+click 0.5 0.9
+wait 2000
+click 0.5 0.9
+wait 2000
+click 0.5 0.9
+wait 2000
+click 0.473 0.711
+wait 2500
+click 0.5 0.9
+wait 2500
+click 0.5 0.9
+wait 2500
+head 0 0 0
+key 0x0F 200
+# Carte du monde
+wait 7000
+shot
+wait 6000
+view carte
+shot
+wait 3000
+head 0 0 35
+wait 1500
+view gauche
+shot
+wait 3000
+head 0 -20 -30
+wait 1500
+view bas_droite
+shot
+wait 3000
+head 15 0 0
+wait 1500
+view penchee
+head 0 0 35
+set Display.map_ui_follow 0
+wait 2000
+view fixe
+set Display.map_ui_follow 1
+# Tete tournee : la direction visee par le jeu (essai : visee du jeu) doit etre celle du point affiche (essai : point
+# affiche) ; puis le joueur lui-meme (toujours au meme endroit de l'image) est pointe, et clic
+head 0 0 0
+wait 1000
+point droite 0.3 0.4
+wait 2500
+head 0 -20 -30
+wait 1000
+point droite 0.21 0.24
+wait 2500
+head 15 20 40
+wait 1000
+point droite 0.8 0.7
+wait 2500
+head 0 -10 -15
+point droite 0.197 0.475
+wait 2500
+view joueur
+press droite trigger
+wait 5000
+view arrivee
+wait 1000
+released

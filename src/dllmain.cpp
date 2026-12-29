@@ -4,16 +4,20 @@
 #include "engine/camera_hook.h"
 #include "engine/combat_hook.h"
 #include "engine/text_input.h"
+#include "engine/escape_menu.h"
 #include "engine/orders.h"
 #include "engine/audio_route.h"
 #include "engine/frame_pacing.h"
 #include "engine/skeleton_hook.h"
 #include "input/pointer.h"
+#include "input/test_script.h"
 #include "render/d3d9_hook.h"
+#include "render/game_graphics.h"
 #include "render/game_window.h"
 #include "util/config.h"
 #include "util/hook.h"
 #include "util/log.h"
+#include "util/test_env.h"
 #include "xr/xr_session.h"
 
 static DWORD WINAPI InitThread(LPVOID)
@@ -32,6 +36,8 @@ static DWORD WINAPI InitThread(LPVOID)
     // Réglages (warband_vr.ini, créé avec les valeurs par défaut s'il manque)
     config::Init();
     LOG_CORE("reglages : %s", config::DefaultPath().c_str());
+    render::LogGameGraphics(); // MSAA, post-effets : changent le chemin de rendu du jeu
+    testenv::LogActive();      // corrections coupées par une variable d'essai (jamais en jeu normal)
 
     if (!render::InstallD3D9Hooks()) {
         LOG_CORE("hook du renderer indisponible : le jeu continue sans VR");
@@ -44,7 +50,9 @@ static DWORD WINAPI InitThread(LPVOID)
     engine::InstallCombatHook();
     engine::InitTextInput();
     engine::InstallOrdersHook();
+    engine::InstallEscapeMenuHook();
     engine::InitFramePacing();
+    input::StartTestScript();
     return 0;
 }
 
@@ -60,6 +68,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
         // FreeLibrary explicite : on retire les hooks. À la fermeture du processus
         // (reserved != nullptr) les autres threads sont déjà morts, on ne touche à rien.
         xr::RequestStop();
+        engine::RemoveEscapeMenuHook();
         engine::RemoveOrdersHook();
         engine::RemoveAudioRoute();
         engine::RemoveCombatHook();

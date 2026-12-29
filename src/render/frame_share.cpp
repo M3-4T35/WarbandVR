@@ -1,7 +1,10 @@
 #include "render/frame_share.h"
+#include "render/frame_profile.h"
+#include "render/msaa_resolve.h"
 #include "render/ui_redirect.h"
 #include "util/config.h"
 #include "util/log.h"
+#include "util/test_env.h"
 
 #include <d3d9.h>
 
@@ -22,6 +25,8 @@ struct Slot {
     bool pending = false;             // copie soumise, pas encore terminée
     bool reading = false;             // en cours de lecture par le thread XR (copie GPU D3D11)
     uint64_t seq = 0;                 // numéro de la copie (pour trouver la plus récente)
+    double issuedMs = 0;              // copie demandée
+    double readyMs = 0;               // instant où la fin de la copie a été vue
     RenderView view;
 };
 
@@ -34,6 +39,10 @@ uint64_t g_generation = 0;
 uint64_t g_seq = 0;
 int g_latest[kCategories] = {-1, -1, -1, -1}; // dernière copie terminée par catégorie (eye + 1)
 bool g_disabled = false;
+IDirect3DSurface9* g_loadTarget = nullptr; // essai : cible des copies de charge (testenv::GpuLoad)
+uint64_t g_lostImages = 0;    // images du jeu sans slot libre (jamais montrées)
+double g_lagSum = 0, g_lagMax = 0;
+uint64_t g_lagCount = 0;
 RenderView g_pendingView;
 int g_frameMainScenes = 0;   // scènes principales rendues depuis le dernier Present
 RenderView g_firstMainView;  // vue de la première
@@ -65,23 +74,42 @@ void DumpSurface(IDirect3DDevice9* device, IDirect3DSurface9* surface, const cha
     char path[MAX_PATH]{};
     snprintf(path, MAX_PATH, "%scapture_%d_%s.png", vrlog::Dir(), g_dumpCount, name);
 
-    // Une cible de rendu doit d'abord être copiée en mémoire système
+    // Une cible de rendu doit d'abord être copiée en mémoire système ; multi-échantillonnée
+    // (antialiasing MSAA sans post-effets : le back buffer), elle est d'abord résolue
     D3DSURFACE_DESC desc{};
     surface->GetDesc(&desc);
+    IDirect3DSurface9* resolved = nullptr;
     IDirect3DSurface9* sys = nullptr;
-    HRESULT hr = device->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &sys,
-                                                    nullptr);
+    HRESULT hr = S_OK;
+    if (desc.MultiSampleType != D3DMULTISAMPLE_NONE) {
+        hr = device->CreateRenderTarget(desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE,
+                                        &resolved, nullptr);
+        if (SUCCEEDED(hr)) {
+            const msaa::IgnoreScope ours;
+            hr = device->StretchRect(surface, nullptr, resolved, nullptr, D3DTEXF_NONE);
+        }
+        if (SUCCEEDED(hr))
+            surface = resolved;
+    }
+    if (SUCCEEDED(hr))
+        hr = device->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &sys,
+                                                 nullptr);
     if (SUCCEEDED(hr))
         hr = device->GetRenderTargetData(surface, sys);
     if (SUCCEEDED(hr))
         hr = save(path, kPng, sys, nullptr, nullptr);
     if (sys)
         sys->Release();
+    if (resolved)
+        resolved->Release();
     LOG_RENDER("capture %s : %s (0x%08lX)", name, SUCCEEDED(hr) ? path : "ECHEC", static_cast<unsigned long>(hr));
 }
 
 void DestroySlots()
 {
+    if (g_loadTarget)
+        g_loadTarget->Release();
+    g_loadTarget = nullptr;
     for (Slot& s : g_slots) {
         if (s.query)
             s.query->Release();
@@ -138,24 +166,99 @@ bool CreateSlots(IDirect3DDevice9* device, UINT w, UINT h)
     return true;
 }
 
-// Copie source dans un slot libre : ni le plus récent d'une catégorie, ni en lecture, ni
-// en cours de copie. Sans slot libre, l'image est perdue (le XR garde la précédente).
+// Paire la plus récente dont les deux yeux sont terminés (images plus récentes que newerThan) : ses
+// deux slots, ou false. g_mutex tenu.
+bool FindCompletePair(uint64_t newerThan, int (&slots)[2])
+{
+    uint64_t best = 0;
+    for (int l = 0; l < kSharedSlots; ++l) {
+        const Slot& a = g_slots[l];
+        if (!a.texture || a.pending || a.seq <= newerThan || Category(a.view) != 1 || a.view.pair <= best)
+            continue;
+        for (int r = 0; r < kSharedSlots; ++r) {
+            const Slot& b = g_slots[r];
+            if (b.texture && !b.pending && b.seq > newerThan && Category(b.view) == 2 && b.view.pair == a.view.pair) {
+                best = a.view.pair;
+                slots[0] = l, slots[1] = r;
+                break;
+            }
+        }
+    }
+    return best != 0;
+}
+
+// Essai : 8 cases en travers de l'image (bits du numéro de paire, blanc = 1), complément en dessous
+void DrawPairMark(IDirect3DDevice9* device, IDirect3DSurface9* surface, uint64_t pair)
+{
+    for (int row = 0; row < 2; ++row)
+        for (int bit = 0; bit < 8; ++bit) {
+            const bool on = ((pair >> bit) & 1) != static_cast<uint64_t>(row);
+            const RECT r{LONG(g_width * (30 + 5 * bit) / 100), LONG(g_height * (46 + 4 * row) / 100),
+                         LONG(g_width * (35 + 5 * bit) / 100), LONG(g_height * (50 + 4 * row) / 100)};
+            device->ColorFill(surface, &r, on ? D3DCOLOR_XRGB(255, 255, 255) : D3DCOLOR_XRGB(0, 0, 0));
+        }
+}
+
+// Copie source dans un slot libre : ni le plus récent d'une catégorie, ni en lecture, ni en cours de
+// copie, ni l'un des deux yeux de la dernière paire complète. Cette paire est celle que le casque va
+// prendre : l'œil rendu en premier (le droit en vraie stéréo) n'y est plus « le plus récent » dès que
+// celui de la paire suivante est fini. Sans slot libre, l'image est perdue (le XR garde la précédente).
 void CopyToFreeSlot(IDirect3DDevice9* device, IDirect3DSurface9* source, const RenderView& view)
 {
+    int pair[2] = {-1, -1};
+    FindCompletePair(0, pair);
+    // Image plate remplacée à l'écran par une paire complète plus récente : son slot redevient libre
+    int& flat = g_latest[0];
+    int newer[2];
+    if (flat != -1 && Category(view) != 0 && FindCompletePair(g_slots[flat].seq, newer))
+        flat = -1;
     int target = -1;
     for (int i = 0; i < kSharedSlots; ++i)
-        if (!IsLatest(i) && !g_slots[i].reading && !g_slots[i].pending &&
+        if (!IsLatest(i) && i != pair[0] && i != pair[1] && !g_slots[i].reading && !g_slots[i].pending &&
             (target == -1 || g_slots[i].seq < g_slots[target].seq))
-            target = i; // le plus ancien : la paire précédente reste disponible pour le casque
-    if (target == -1)
+            target = i; // le plus ancien
+    if (target == -1) {
+        ++g_lostImages;
         return;
+    }
     Slot& s = g_slots[target];
+    const msaa::IgnoreScope ours; // pas une résolution du moteur
     if (SUCCEEDED(device->StretchRect(source, nullptr, s.surface, nullptr, D3DTEXF_NONE))) {
+        if (testenv::Marks() && view.valid && (view.eye == 0 || view.eye == 1))
+            DrawPairMark(device, s.surface, view.pair);
         s.query->Issue(D3DISSUE_END);
+        s.issuedMs = profile::NowMs();
         s.pending = true;
         s.seq = ++g_seq;
         s.view = view;
     }
+}
+
+// Essai : charge GPU ajoutée dans la file du jeu, comme une scène trop lourde
+void AddTestLoad(IDirect3DDevice9* device, IDirect3DSurface9* source)
+{
+    const int copies = testenv::GpuLoad();
+    if (!copies || (!g_loadTarget && FAILED(device->CreateRenderTarget(g_width, g_height, D3DFMT_A8R8G8B8,
+                                                                      D3DMULTISAMPLE_NONE, 0, FALSE, &g_loadTarget, nullptr))))
+        return;
+    const msaa::IgnoreScope ours;
+    for (int i = 0; i < copies; ++i)
+        device->StretchRect(source, nullptr, g_loadTarget, nullptr, D3DTEXF_NONE);
+}
+
+// Slot réservé à la lecture du thread XR (ReleaseFrame). g_mutex tenu.
+void Reserve(int slot, SharedFrame& out)
+{
+    Slot& s = g_slots[slot];
+    s.reading = true;
+    out.handle = s.shared;
+    out.slot = slot;
+    out.width = g_width;
+    out.height = g_height;
+    out.generation = g_generation;
+    out.seq = s.seq;
+    out.readyMs = s.readyMs;
+    out.view = s.view;
 }
 
 // Capture de diagnostic d'une image d'œil, si elle appartient à la paire en cours de capture
@@ -200,6 +303,28 @@ void DumpEye(IDirect3DDevice9* device, IDirect3DSurface9* surface, const RenderV
     }
 }
 
+// Images que le jeu peut envoyer d'avance à la carte graphique (3 par défaut). Quand elle prend du retard (bataille
+// chargée), elles s'empilent et le retard ne se résorbe plus : la copie vers le casque attend derrière, manque une
+// frame, et la pose de tête est d'autant plus vieille. Une seule d'avance : le jeu attend, le retard disparaît.
+void LimitQueuedFrames(IDirect3DDevice9* device)
+{
+    IDirect3DDevice9Ex* ex = nullptr;
+    if (testenv::Disabled("frame_latency") ||
+        FAILED(device->QueryInterface(IID_IDirect3DDevice9Ex, reinterpret_cast<void**>(&ex))) || !ex)
+        return; // device classique (Proton)
+    UINT before = 0, after = 0;
+    ex->GetMaximumFrameLatency(&before);
+    const HRESULT hr = before == 1 ? S_OK : ex->SetMaximumFrameLatency(1);
+    ex->GetMaximumFrameLatency(&after);
+    ex->Release();
+    static UINT logged = 0;
+    if (FAILED(hr) || logged != after) {
+        LOG_RENDER("images d'avance du jeu sur la carte graphique : %u au lieu de %u (0x%08lX)", after, before,
+                   static_cast<unsigned long>(hr));
+        logged = after;
+    }
+}
+
 // Copies terminées côté GPU -> la plus récente de sa catégorie devient disponible
 void UpdateCompleted()
 {
@@ -209,6 +334,11 @@ void UpdateCompleted()
         Slot& s = g_slots[i];
         if (s.pending && s.query->GetData(nullptr, 0, flags) == S_OK) {
             s.pending = false;
+            s.readyMs = profile::NowMs();
+            if (s.view.valid) {
+                const double lag = s.readyMs - s.issuedMs;
+                g_lagSum += lag, g_lagMax = std::max(g_lagMax, lag), ++g_lagCount;
+            }
             int& latest = g_latest[Category(s.view)];
             if (latest == -1 || s.seq > g_slots[latest].seq)
                 latest = i;
@@ -228,6 +358,7 @@ void BeginMainScene(const RenderView& view)
             D3DSURFACE_DESC desc{};
             backBuffer->GetDesc(&desc);
             if (desc.Width == g_width && desc.Height == g_height) {
+                AddTestLoad(g_owner, backBuffer);
                 UpdateCompleted();
                 CopyToFreeSlot(g_owner, backBuffer, g_firstMainView);
                 DumpEye(g_owner, backBuffer, g_firstMainView);
@@ -279,10 +410,13 @@ void CaptureFrame(IDirect3DDevice9* device)
             backBuffer->Release();
             return;
         }
+        LimitQueuedFrames(device);
         LOG_RENDER("capture : %d textures partagees %ux%u creees (generation %llu)", kSharedSlots, desc.Width,
                    desc.Height, g_generation);
     }
 
+    if (g_pendingView.valid)
+        AddTestLoad(device, backBuffer);
     UpdateCompleted();
     CopyToFreeSlot(device, backBuffer, g_pendingView);
     // Captures de diagnostic : automatiques en stéréo (réglage debug_capture), ou F11
@@ -301,18 +435,24 @@ void CaptureFrame(IDirect3DDevice9* device)
         DumpSurface(device, backBuffer, "ecran");
         ++g_dumpCount;
     }
-    DumpEye(device, backBuffer, g_pendingView);
     // Interface : rendu alterné, seulement celle des frames de l'œil gauche. Les éléments placés
     // d'après la caméra (noms au-dessus des alliés) changeraient sinon de position d'une frame
     // à l'autre et apparaîtraient en double. Vraie stéréo : une seule interface par image.
+    // Capture de diagnostic avant celle de l'œil, qui peut clore la paire (vraie stéréo : l'œil
+    // gauche, copié ici, est le dernier)
     IDirect3DSurface9* ui = UiSurfaceForFrame();
     const bool uiFrame = g_pendingView.eye == 0 || g_pendingView.both;
     if (ui && uiFrame && g_dumpPair == g_pendingView.pair && g_dumpPair && !(g_dumpDone & 4)) {
         DumpSurface(device, ui, "interface");
         g_dumpDone |= 4;
     }
+    DumpEye(device, backBuffer, g_pendingView);
     if (ui && uiFrame) {
-        RenderView uiView;
+        RenderView uiView; // carte du monde : où poser l'interface
+        if (g_pendingView.map)
+            uiView = g_pendingView;
+        uiView.valid = uiView.both = false;
+        uiView.pair = 0;
         uiView.eye = kEyeUi;
         CopyToFreeSlot(device, ui, uiView);
     }
@@ -340,21 +480,37 @@ void ReleaseForReset()
     }
 }
 
-uint64_t LatestCompletePair()
+uint64_t LatestCompletePair(uint64_t newerThan)
 {
     std::lock_guard lock(g_mutex);
-    uint64_t best = 0;
-    for (const Slot& a : g_slots) {
-        // Œil gauche terminé ; un œil droit terminé de la même paire ?
-        if (!a.texture || a.pending || !a.seq || Category(a.view) != 1 || a.view.pair <= best)
-            continue;
-        for (const Slot& b : g_slots)
-            if (b.texture && !b.pending && b.seq && Category(b.view) == 2 && b.view.pair == a.view.pair) {
-                best = a.view.pair;
-                break;
-            }
-    }
-    return best;
+    int slots[2];
+    return FindCompletePair(newerThan, slots) ? g_slots[slots[0]].view.pair : 0;
+}
+
+bool AcquirePair(uint64_t afterPair, SharedFrame (&out)[2])
+{
+    std::lock_guard lock(g_mutex);
+    int slots[2];
+    if (!FindCompletePair(0, slots) || g_slots[slots[0]].view.pair <= afterPair)
+        return false;
+    for (int e = 0; e < 2; ++e)
+        Reserve(slots[e], out[e]);
+    return true;
+}
+
+GpuLag TakeGpuLag()
+{
+    std::lock_guard lock(g_mutex);
+    const GpuLag lag{g_lagCount ? g_lagSum / static_cast<double>(g_lagCount) : 0, g_lagMax};
+    g_lagSum = g_lagMax = 0;
+    g_lagCount = 0;
+    return lag;
+}
+
+uint64_t TakeLostImages()
+{
+    std::lock_guard lock(g_mutex);
+    return std::exchange(g_lostImages, 0);
 }
 
 void SetPendingView(const RenderView& view)
@@ -370,27 +526,20 @@ void LatestSeqs(uint64_t out[kCategories])
         out[c] = g_latest[c] == -1 ? 0 : g_slots[g_latest[c]].seq;
 }
 
-bool AcquireLatestFrame(int eye, uint64_t newerThan, SharedFrame& out, uint64_t maxPair)
+bool AcquireLatestFrame(int eye, uint64_t newerThan, SharedFrame& out)
 {
     std::lock_guard lock(g_mutex);
-    // Image terminée la plus récente de cet œil, dans une paire complète (<= maxPair)
+    // Image terminée la plus récente de la catégorie
     int slot = -1;
     for (int i = 0; i < kSharedSlots; ++i) {
         const Slot& s = g_slots[i];
-        if (s.texture && !s.pending && s.seq && Category(s.view) == eye + 1 && s.view.pair <= maxPair &&
+        if (s.texture && !s.pending && s.seq && Category(s.view) == eye + 1 &&
             (slot == -1 || s.seq > g_slots[slot].seq))
             slot = i;
     }
     if (slot == -1 || g_slots[slot].seq <= newerThan)
         return false;
-    g_slots[slot].reading = true;
-    out.handle = g_slots[slot].shared;
-    out.slot = slot;
-    out.width = g_width;
-    out.height = g_height;
-    out.generation = g_generation;
-    out.seq = g_slots[slot].seq;
-    out.view = g_slots[slot].view;
+    Reserve(slot, out);
     return true;
 }
 

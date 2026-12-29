@@ -1,16 +1,15 @@
 #pragma once
 // Manettes OpenXR. Deux jeux d'actions, un seul actif à la fois :
-//  - menu (écran virtuel) : rayon de visée vers l'écran, gâchette = clic, bouton secondaire
-//    = clic droit, stick vertical = molette ;
-//  - combat (stéréo), injecté comme clavier/souris dans DirectInput (touches par défaut du
-//    jeu) : stick gauche = déplacement, clic = source du réticule ; menu = Échap ; Y = Tab ;
-//    X = vue stratégique (écran d'ordres du jeu, carte) ; B = mettre / retirer le bouclier ; gâchette gauche = bloquer ; poignée gauche = utiliser (F) ;
-//    stick droit = tourner, haut = sauter, clic = vue 1re/3e personne ; A = changer d'arme ;
-//    poignée droite = attaque de secours ; gâchette droite = bander l'arc. Attaque au geste :
-//    un mouvement rapide de la manette droite donne un coup dans sa direction.
+//  - menu (écran virtuel) : rayon de visée vers l'écran, gâchette = clic, stick vertical = molette ;
+//  - combat (stéréo), injecté comme clavier/souris dans DirectInput (touches par défaut du jeu) : stick
+//    gauche = déplacement, stick droit = tourner. Attaque au geste : un mouvement rapide de la manette
+//    droite donne un coup dans sa direction.
+// Les boutons sont lus bruts (une action par bouton) ; util/bindings dit quelle commande chacun donne
+// (modifiable par le joueur), et donne les commandes par défaut de chaque type de manette.
 // Associations suggérées pour le plus de manettes possible (profil générique, Touch, Index,
 // Vive, WMR). OpenXR n'autorise qu'un attachement des jeux d'actions par session et une
 // suggestion par profil : tout est donc déclaré ici, en une fois.
+#include "util/bindings.h"
 #include "xr/xr_session.h"
 
 #include <openxr/openxr.h>
@@ -28,12 +27,19 @@ public:
     bool Init(XrInstance instance, XrSession session);
     void Shutdown();
 
-    // Écran virtuel : quad centré en (0, 0, -distance) dans l'espace de référence, face à +z
+    // Écran virtuel : quad centré en (0, 0, -distance) dans son repère (pose dans l'espace de référence,
+    // identité sauf pour l'interface de la carte qui suit le casque), face à +z
     // Clavier virtuel éventuel : même plan, centré en (0, keyboardY), keyboardWidth x keyboardHeight.
     struct Screen {
         float distance, width, height;
         bool keyboard = false;
         float keyboardY = 0, keyboardWidth = 0, keyboardHeight = 0;
+        // Panneau des touches éventuel : rectangle orienté (face à son axe +z)
+        bool mapping = false;
+        XrPosef mappingPose{};
+        float mappingWidth = 0, mappingHeight = 0;
+        XrPosef pose{{0, 0, 0, 1}, {0, 0, 0}};
+        XrVector3f ToSpace(const XrVector3f& p) const; // point du repère de l'écran -> espace de référence
     };
 
     // Par frame, session en cours. combat = la stéréo est affichée (sinon, menus).
@@ -59,6 +65,15 @@ public:
         return keyboardHover_;
     }
     bool KeyboardClick() const { return keyboardClick_; }
+    // De même pour le panneau des touches
+    bool MappingHover(float& u, float& v) const
+    {
+        u = keyboardU_, v = keyboardV_;
+        return mappingHover_;
+    }
+    bool MappingClick() const { return mappingClick_; }
+    bindings::Family Family() const { return family_; }
+    config::Lang Language() const { return french_ ? config::Lang::French : config::Lang::English; }
 
     // Menu radial des ordres (combat, X pour ouvrir/fermer) : entrées et entrée visée au stick gauche
     struct Radial {
@@ -79,16 +94,10 @@ public:
         return r;
     }
     // Consigne à afficher devant les yeux (placement du drapeau), nullptr sinon
-    const wchar_t* Hint() const
-    {
-        if (!heldKey_)
-            return nullptr;
-        return french_ ? L"Placez le drapeau avec la main gauche — clic du stick gauche pour valider"
-                       : L"Place the flag with your left hand — click the left stick to confirm";
-    }
+    const wchar_t* Hint() const { return heldKey_ ? hint_.c_str() : nullptr; }
 
 private:
-    void UpdateMenu(XrSession session, XrSpace space, XrTime time, bool focused, bool screenActive,
+    void UpdateMenu(XrSession session, XrSpace space, XrTime time, const XrPosef* head, bool screenActive,
                     const Screen& screen, XrVector3f& hit, bool& onScreen);
     void UpdateCombat(XrSession session, XrSpace space, XrTime time, const XrPosef* head);
     bool UpdateSwing(XrSpace space, XrTime time, const XrPosef* head); // true : bouton d'attaque tenu
@@ -96,6 +105,17 @@ private:
     void UpdateRadial(bool toggle, bool back, const XrVector2f& stick);
     void ProcessKeyQueue();
     void UpdateMenuButton(bool pressed);
+    void SetProfile(const char* name);
+    // Boutons : lecture brute, puis commandes choisies pour chacun
+    void ReadButtons(XrSession session, bool (&down)[bindings::kControls]);
+    void ApplyKeys(bindings::Layer layer, bool enabled = true);
+    std::wstring ButtonFor(bindings::Function f) const;
+    bindings::Family family_ = bindings::Family::Touch;
+    bindings::Map map_;
+    bindings::ButtonMachine machine_;
+    bool buttonDown_[bindings::kButtons]{}; // hystérésis des gâchettes et poignées
+    bool tabInRadial_ = false;              // Tab n'est sur aucun bouton : proposé dans le menu des ordres
+    std::wstring hint_;
     void SendKeys(std::initializer_list<int> keys, const std::vector<int>& prefix = {});
     void CloseRadial(const char* why);
     std::string PathKey() const;
@@ -103,38 +123,27 @@ private:
     XrInstance instance_ = XR_NULL_HANDLE;
     XrPath hands_[2]{};
     bool ready_ = false;
+    // Boutons bruts et bouton menu, dans chaque jeu d'actions (0 : menu, 1 : combat)
+    XrAction buttons_[2][bindings::kButtons]{};
+    XrAction menuButton_[2]{};
 
     // Jeu d'actions « menu »
     XrActionSet menuSet_ = XR_NULL_HANDLE;
     XrAction aim_ = XR_NULL_HANDLE;
-    XrAction select_ = XR_NULL_HANDLE;
-    XrAction secondary_ = XR_NULL_HANDLE;
     XrAction scroll_ = XR_NULL_HANDLE;
-    XrAction closeOrders_ = XR_NULL_HANDLE; // X dans l'écran d'ordres : le refermer
     XrAction rotate_ = XR_NULL_HANDLE;      // stick gauche/droite : tourner la caméra (carte du monde)
-    XrAction ctrl_ = XR_NULL_HANDLE;        // poignée : Ctrl (Ctrl+clic dans l'inventaire)
-    XrAction menuEscape_ = XR_NULL_HANDLE;  // bouton menu : Échap
     XrSpace aimSpaces_[2]{};
 
     // Jeu d'actions « combat »
     XrActionSet combatSet_ = XR_NULL_HANDLE;
     XrAction move_ = XR_NULL_HANDLE;
     XrAction turn_ = XR_NULL_HANDLE;
-    XrAction attack_ = XR_NULL_HANDLE;
-    XrAction block_ = XR_NULL_HANDLE;
-    XrAction aimMode_ = XR_NULL_HANDLE;
-    XrAction view_ = XR_NULL_HANDLE;
-    XrAction use_ = XR_NULL_HANDLE;
-    XrAction draw_ = XR_NULL_HANDLE;
-    XrAction weapon_ = XR_NULL_HANDLE;
-    XrAction tabMenu_ = XR_NULL_HANDLE;
-    XrAction orders_ = XR_NULL_HANDLE;
-    XrAction escape_ = XR_NULL_HANDLE;
-    XrAction escapeAlt_ = XR_NULL_HANDLE; // X (Touch) : Échap au lieu du bouton menu (SteamVR)
-    XrAction shield_ = XR_NULL_HANDLE;
     XrAction handPose_ = XR_NULL_HANDLE; // pose de préhension des mains en combat (gestes, bras)
     XrSpace combatHandSpaces_[2]{};
     XrAction combatAim_ = XR_NULL_HANDLE; // pose de visée en combat (visée du jeu)
+    XrAction haptic_ = XR_NULL_HANDLE; // vibration des manettes (coup porté, paré, reçu)
+    int loggedHaptics_ = 0;
+    bool simLogged_[2]{}; // main simulée par le script d'essai déjà signalée dans le log
     XrSpace combatAimSpaces_[2]{};
 
     bool combatMode_ = false;
@@ -149,39 +158,39 @@ private:
     unsigned long long lastScrollMs_ = 0;
     bool keyboardHover_ = false;
     bool keyboardClick_ = false;
+    bool mappingHover_ = false;
+    bool mappingClick_ = false;
     float keyboardU_ = 0, keyboardV_ = 0;
 
     // État du combat
-    enum class Swing { Idle, Measuring, Aiming, Held, Cooldown };
+    enum class Swing { Idle, Measuring, Aiming, Held, Releasing, Cooldown };
     Swing swing_ = Swing::Idle;
     int swingDx_ = 0, swingDy_ = 0;       // mouvement de souris de la direction choisie
     XrVector3f swingStart_{};             // position de la main au début du geste
     unsigned long long swingSinceMs_ = 0; // début de l'état courant
+    unsigned swingReads_ = 0;             // lectures de la souris par le jeu au début de l'état courant
+    unsigned long long handLostMs_ = 0;
+    void AdvanceSwing(unsigned long long now);
+    std::deque<int> wheelQueue_; // crans de molette (arme, bouclier) à espacer
+    unsigned long long lastWheelMs_ = 0;
+    void QueueWheel(int notch);
+    bool throwReady_ = false; // gâchette relâchée depuis la prise d'une arme de jet ou de tir
+    unsigned long long lastFrontMs_ = 0, frontRetryMs_ = 1000;
     XrVector3f lastHandPos_{};
     XrTime lastHandTime_ = 0;
     bool haveLastHand_ = false;
     int loggedSwings_ = 0;
-    bool weaponDown_ = false;
-    bool weaponLong_ = false;         // appui long déjà traité (mode de l'arme)
-    bool viewDown_ = false, viewLong_ = false; // clic du stick droit : coup de pied / vue
-    unsigned long long viewSinceMs_ = 0;
-    unsigned long long weaponSinceMs_ = 0;
     bool drawing_ = false;       // arc bandé (gâchette droite tenue après encochage)
     bool useTriggerDown_ = false;
     bool triggerHeld_ = false;                         // gâchette droite (hystérésis)
     bool triggerLogged_ = false, gripLogged_ = false;  // derniers états journalisés
-    bool aimModeDown_ = false;
-    bool aimModeLong_ = false;   // X tenu : source du réticule changée (pas d'Échap au relâchement)
-    bool aimModeEscape_ = false; // ce bouton sert aussi d'Échap sur ce profil
-    unsigned long long aimModeSinceMs_ = 0;
-    bool shieldDown_ = false;
-    bool ordersOpen_ = false; // vue stratégique ouverte par X
+    bool ordersOpen_ = false; // vue stratégique ouverte par nos commandes
     bool closeDown_ = false;
     bool closeHeld_ = false;
     Radial radial_;
     int radialKeys_[9]{};
     bool radialArmed_ = false; // stick poussé sur une entrée : la valider au retour au centre
-    bool ordersButtonDown_ = false;
+    bool radialCentered_ = false; // stick revenu au centre depuis l'ouverture du menu radial
     // Chemin dans le menu d'ordres : touche de groupe puis touches F. Les libellés de chaque
     // niveau sont mémorisés (le menu du jeu se ferme seul au bout de quelques secondes) ; une
     // sélection rejoue au besoin tout le chemin.

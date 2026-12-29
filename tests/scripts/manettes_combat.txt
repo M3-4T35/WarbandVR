@@ -1,0 +1,115 @@
+# Toutes les commandes d'une manette Touch simulee, du menu principal a la bataille personnalisee ; apres
+# chacune, aucune touche ne doit rester enfoncee (released). Ne jamais viser Multiplayer (v = 0.505).
+#   smoke_test.ps1 -Vr -Seconds 190 -Script tests\scripts\manettes_combat.txt -ExpectStereo -Name manettes
+wait 40000
+point droite 0.146 0.532
+wait 700
+trigger droite
+wait 5000
+point droite 0.415 0.960
+wait 700
+trigger droite
+released
+wait 25000
+point droite off
+hand gauche 0 0
+hand droite 0 0
+wait 1000
+# deplacement, rotation, saut
+stick gauche 0 1 1500
+released
+stick gauche -1 0 600
+stick droite 1 0 800
+stick droite 0 1 300
+wait 800
+released
+shot
+wait 4000
+# coup de pied, arme suivante, mode de l'arme, bouclier
+press droite stick
+wait 800
+press droite a
+wait 1500
+press droite a 900
+wait 1500
+press droite b
+wait 1000
+press droite b
+wait 1000
+released
+# parade, prise a deux mains, attaque a la poignee
+trigger gauche 800
+trigger droite 800
+grip droite 400
+wait 1000
+released
+# gestes : par le haut, taille a droite, taille a gauche, estoc
+hand droite 0 40 0.20 0.15 -0.25 300
+wait 400
+hand droite 0 -30 0.10 -0.45 -0.50 150
+wait 1200
+hand droite 60 0 0.45 -0.20 -0.35 300
+wait 600
+hand droite -60 0 -0.20 -0.20 -0.35 150
+wait 1200
+hand droite 60 0 0.45 -0.20 -0.35 150
+wait 1200
+hand droite 0 0 0.18 -0.30 -0.15 300
+wait 600
+hand droite 0 0 0.10 -0.20 -0.70 150
+wait 1200
+hand droite 0 0
+released
+# ordres : menu radial, toutes les troupes, premier ordre, puis retour et fermeture
+press gauche stick
+wait 600
+stick gauche 0 1 400
+wait 1200
+shot
+wait 4000
+stick gauche 0 1 400
+wait 1200
+stick gauche 0 1 400
+wait 1500
+# X tenu : source du reticule, meme pendant le placement du drapeau ; clic du stick : ordre valide
+press gauche x 1200
+wait 1500
+press gauche stick
+wait 1000
+released
+# vue 3e personne et retour
+press droite stick 1300
+wait 1500
+press droite stick 1300
+wait 1500
+# X court : Echap, qui ouvre ici les options du jeu (fermees par Done)
+press gauche x
+wait 2500
+released
+point droite 0.88 0.935
+wait 700
+press droite trigger
+wait 1500
+point droite off
+wait 1500
+# recentrage : bouton menu tenu
+press gauche menu 1000
+wait 1200
+# bouton et stick tenus pendant l'ouverture du menu : rien ne doit rester enfonce dans le menu
+down droite grip
+stick gauche 0 1
+wait 500
+press gauche menu
+wait 2500
+held
+up droite grip
+stick gauche 0 0
+wait 500
+released
+point droite 0.88 0.935
+wait 700
+press droite trigger
+wait 1500
+point droite off
+wait 2000
+released

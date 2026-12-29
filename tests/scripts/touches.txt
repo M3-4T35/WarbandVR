@@ -1,0 +1,74 @@
+# Panneau des touches a droite du menu Echap : ouvert en bataille, une commande changee (B : s'accroupir), essayee,
+# refus d'enlever le dernier Echap, retour aux touches par defaut. Ne jamais viser Multiplayer (v = 0.505).
+# En bataille personnalisee, Echap ouvre les options du jeu, fermees par Done (0.88, 0.935).
+#   smoke_test.ps1 -Vr -Views -Seconds 105 -Script tests\scripts\touches.txt -ExpectStereo -Name touches
+wait 24000
+click 0.146 0.532
+wait 4000
+click 0.415 0.960
+wait 16000
+hand gauche 0 0
+hand droite 0 0
+wait 500
+press gauche x
+wait 2500
+head 0 0 -40
+panel droite 0.45 0.80
+wait 1200
+view panneau
+log == B : choisir la commande, puis S'accroupir (7e rangee, 1re colonne)
+panel droite 0.45 0.636
+wait 400
+press droite trigger
+wait 700
+view choix
+panel droite 0.17 0.569
+wait 400
+press droite trigger
+wait 900
+view change
+log == X : enlever Echap est refuse
+panel droite 0.45 0.31
+wait 400
+press droite trigger
+wait 600
+panel droite 0.50 0.155
+wait 400
+press droite trigger
+wait 700
+view refus
+head 0 0 0
+panel droite off
+point droite 0.88 0.935
+wait 700
+press droite trigger
+wait 1500
+point droite off
+wait 1500
+log == de retour en combat : B accroupit
+down droite b
+wait 500
+held
+up droite b
+wait 500
+released
+press gauche x
+wait 2500
+head 0 0 -40
+log == tout par defaut
+panel droite 0.13 0.95
+wait 400
+press droite trigger
+wait 800
+view defaut
+head 0 0 0
+panel droite off
+point droite 0.88 0.935
+wait 700
+press droite trigger
+wait 1500
+point droite off
+wait 1500
+press droite b
+wait 800
+released

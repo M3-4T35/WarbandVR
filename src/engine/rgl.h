@@ -148,12 +148,32 @@ struct SkeletonModel {
 static_assert(offsetof(SkeletonModel, numBones) == 0x60);
 static_assert(offsetof(SkeletonModel, bones) == 0x68);
 
+// Animation (rglSkeletonAnimation) et canal d'un squelette (rglChannel) : 0 = corps, 1 = haut du corps
+struct SkeletonAnimation {
+    void* vtable;                 // +0x000
+    String name;                  // +0x008
+};
+struct Channel {
+    uint8_t pad0[0x20];
+    float totalProgress;          // +0x020
+    uint8_t pad1[0x38 - 0x24];
+    SkeletonAnimation* animation; // +0x038
+    uint8_t pad2[0x78 - 0x40];
+};
+static_assert(offsetof(Channel, animation) == 0x38);
+static_assert(sizeof(Channel) == 0x78);
+
 // Squelette animé (rglSkeleton)
 struct Skeleton {
     int32_t numBones;             // +0x000
     Bone* bones;                  // +0x008
     SkeletonModel* model;         // +0x010
+    uint8_t pad0[0x58 - 0x18];
+    Channel* channels;            // +0x058
+    int32_t numChannels;          // +0x060
 };
+static_assert(offsetof(Skeleton, channels) == 0x58);
+static_assert(offsetof(Skeleton, numChannels) == 0x60);
 
 // Indices des os du squelette humain (constantes hb_* du module system)
 constexpr int kBoneHead = 9;

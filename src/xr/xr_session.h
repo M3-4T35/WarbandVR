@@ -35,6 +35,12 @@ struct HandPose {
 void PublishHands(const HandPose hands[2]);
 void GetHands(HandPose out[2]);
 
+// Vibration d'une manette (0 = gauche, 1 = droite) : demandée par les hooks du jeu depuis n'importe
+// quel thread, jouée par le thread XR (réglage haptics). Force 0..1, durée en millisecondes. Une
+// demande moins de 80 ms après la précédente pour la même main est ignorée (un contact = un choc).
+void RequestHaptic(int hand, float strength, int ms);
+bool TakeHaptic(int hand, float& strength, int& ms);
+
 // Rotation du corps demandée au stick (radians, positif = vers la gauche), cumulée par le
 // thread XR et consommée par le rendu du jeu
 void AddTurn(float radians);
@@ -43,6 +49,7 @@ float TakeTurn();
 // Un coup au geste est en cours : la visée ne doit pas injecter de mouvement de souris
 void SetSwingBusy(bool busy);
 bool IsSwingBusy();
+unsigned long long LastSwingStart(); // début du dernier geste (GetTickCount64)
 
 // Le joueur tient un arc (objet dans la main gauche) : détecté par le moteur
 void SetBowMode(bool bow);

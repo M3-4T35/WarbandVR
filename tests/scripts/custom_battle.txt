@@ -1,0 +1,14 @@
+# Menu principal -> Custom Battle -> Start : bataille 25 contre 25 (solo), captures des deux yeux
+# (ne jamais viser Multiplayer, juste au-dessus de Custom Battle : v = 0.505)
+wait 40000
+click 0.146 0.532
+wait 5000
+click 0.415 0.960
+wait 25000
+log en mission : capture stereo
+shot
+wait 4000
+# avancer 3 s (touche W = 0x11)
+key 0x11 3000
+shot
+wait 14000

@@ -1,0 +1,59 @@
+# Tete tournee de 40 degres : ouvrir et fermer le menu du jeu ne doit pas faire tourner le monde (les vues a, b,
+# c sont identiques) ; puis perte du premier plan, crans de molette rapproches, prise d'une arme de jet gachette
+# tenue. Ne jamais viser Multiplayer (v = 0.505).
+#   smoke_test.ps1 -Vr -Views -Seconds 130 -Script tests\scripts\cap_menus.txt -ExpectStereo -Name cap
+wait 40000
+click 0.146 0.532
+wait 5000
+click 0.415 0.960
+wait 25000
+hand gauche 0 0
+hand droite 0 0
+head 0 0 40
+wait 3000
+view a
+press gauche menu
+wait 2500
+point droite 0.88 0.935
+wait 500
+press droite trigger
+wait 3000
+point droite off
+view b
+press gauche menu
+wait 2500
+point droite 0.88 0.935
+wait 500
+press droite trigger
+wait 3000
+point droite off
+view c
+head 0 0 0
+hand droite 0 0
+wait 1000
+log == A deux fois de suite : arme changee deux fois
+press droite a
+press droite a
+wait 2500
+log == gachette tenue pendant le passage a l'arme de jet : aucun lancer
+down droite trigger
+wait 500
+press droite a
+wait 1200
+press droite a
+wait 1200
+held
+up droite trigger
+wait 1500
+released
+log == profil Vive : ordres au clic gauche, Tab dans le menu
+profile vive
+press gauche stick
+wait 1000
+shot
+wait 4000
+stick gauche -0.87 0.5 500
+wait 2500
+held
+profile touch
+wait 500

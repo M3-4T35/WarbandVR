@@ -13,6 +13,10 @@ void RemovePointerHooks();
 // Thread XR : point visé en coordonnées normalisées de la zone cliente (0..1), ou aucun
 void SetPointerTarget(bool onScreen, float u, float v);
 
+// Script de test (input/test_script) : impose le point visé, celui des manettes est ignoré tant
+// que active est vrai
+void SetScriptedPointer(bool active, float u, float v);
+
 // Thread XR : bouton gauche / droit, molette (crans, positif = vers le haut)
 void SetPointerButton(bool left, bool down);
 void ScrollPointer(int notches);

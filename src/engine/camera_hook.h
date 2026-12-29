@@ -11,6 +11,9 @@ void RemoveCameraHook();
 // Dernière caméra de la scène principale telle que calculée par le jeu (avant la VR).
 // false si aucune scène n'a encore été rendue.
 bool GetGameCamera(rgl::Transform& out);
+// Sa position seule, sans verrou (les trois coordonnées peuvent venir de deux images voisines :
+// réservé aux tests de proximité larges). Tout thread.
+bool GetGameCameraPosition(float& x, float& y, float& z);
 
 // Vecteur « arrière » horizontal du repère de la vue VR dans le monde (cap du corps, piloté
 // au stick ; la caméra du jeu, elle, suit la visée de la main gauche). false hors stéréo.

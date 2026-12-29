@@ -350,6 +350,8 @@ bool HandRenderer::Render(const XrView eyes[2], const XrControls& pointer, XrSpa
             // Panneau d'abord : les manettes passent devant au test de profondeur
             Constants c{};
             const XMMATRIX world = XMMatrixScaling(panel->width, panel->height, 1) *
+                                   XMMatrixRotationQuaternion(XMVectorSet(panel->orientation.x, panel->orientation.y,
+                                                                          panel->orientation.z, panel->orientation.w)) *
                                    XMMatrixTranslation(panel->center.x, panel->center.y, panel->center.z);
             XMStoreFloat4x4(&c.mvp, XMMatrixTranspose(world * view * proj));
             c.color[3] = panel->opaque ? 1.0f : 0.0f;

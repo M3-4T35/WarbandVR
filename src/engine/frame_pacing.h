@@ -9,7 +9,10 @@ namespace engine {
 bool InitFramePacing();
 // Images par seconde maximales du jeu (tout thread)
 bool SetGameMaxFps(double fps);
-// À appeler régulièrement : rétablit notre limite si le jeu a remis la sienne (options du jeu,
+// Écart (secondes, quelques %) ajouté à la durée des prochaines images : cale le jeu entre deux frames du casque
+// (xr/pacing, PhaseLock). Sans trace dans le log ; remis à 0 par SetGameMaxFps. Appliqué par EnforceGameMaxFps.
+void SetGameFrameOffset(double seconds);
+// À appeler régulièrement (à chaque frame du casque) : applique l'écart et rétablit notre limite si le jeu a remis la sienne (options du jeu,
 // redimensionnement de la fenêtre)
 void EnforceGameMaxFps();
 

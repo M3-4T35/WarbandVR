@@ -28,12 +28,17 @@ struct RenderView {
     uint64_t pair = 0;                    // paire stéréo (gauche + droite), attribuée par la caméra
     bool both = false;                    // vraie stéréo : les deux yeux rendus dans la même image du jeu
     float qx = 0, qy = 0, qz = 0, qw = 1; // orientation déclarée (espace LOCAL d'OpenXR)
+    // Orientation de la caméra du rendu (même espace) : égale à la déclarée sauf selon le mode de roulis
+    float rqx = 0, rqy = 0, rqz = 0, rqw = 1;
     float px = 0, py = 0, pz = 0;         // position de l'œil (espace LOCAL)
     float angleLeft = 0, angleRight = 0, angleUp = 0, angleDown = 0; // radians
     // Carte du monde immersive : vue centrale du jeu (tangentes de son champ de vue, gauche et bas
     // négatives), le long de -z de l'espace LOCAL : l'interface y est posée, alignée sur le monde
     bool map = false;
     float mapTanLeft = 0, mapTanRight = 0, mapTanUp = 0, mapTanDown = 0;
+    // Pose (espace LOCAL) de la vue d'où cette interface a été calculée : identité, ou celle de la tête quand
+    // l'interface suit le casque. L'image de l'interface en porte une copie.
+    float uiQx = 0, uiQy = 0, uiQz = 0, uiQw = 1, uiPx = 0, uiPy = 0, uiPz = 0;
 };
 
 struct SharedFrame {
@@ -43,6 +48,7 @@ struct SharedFrame {
     UINT height = 0;
     uint64_t generation = 0; // change quand les textures sont recréées (redimensionnement)
     uint64_t seq = 0;        // numéro de l'image (croissant)
+    double readyMs = 0;      // instant où elle est devenue disponible (profile::NowMs)
     RenderView view;
 };
 
@@ -66,11 +72,26 @@ void LatestSeqs(uint64_t out[kCategories]);
 // Thread XR : réserve la dernière image terminée de la catégorie eye si elle est plus
 // récente que newerThan. Doit être suivi de ReleaseFrame(slot) une fois la lecture GPU terminée
 // (plusieurs slots peuvent être en lecture en même temps : un par œil, l'interface).
-// maxPair : n'accepter que les images des paires stéréo <= maxPair ; UINT64_MAX = pas de contrainte.
-bool AcquireLatestFrame(int eye, uint64_t newerThan, SharedFrame& out, uint64_t maxPair = UINT64_MAX);
+// Pour les yeux : AcquirePair.
+bool AcquireLatestFrame(int eye, uint64_t newerThan, SharedFrame& out);
 
-// Paire stéréo la plus récente dont l'œil gauche ET l'œil droit sont terminés ; 0 si aucune
-uint64_t LatestCompletePair();
+// Thread XR : réserve ensemble les deux yeux (gauche, droit) de la dernière paire complète, si elle est
+// plus récente que afterPair. D'un seul tenant : réservés l'un après l'autre, le second pouvait être
+// réécrit par le jeu entre-temps. Chaque slot est à rendre avec ReleaseFrame.
+bool AcquirePair(uint64_t afterPair, SharedFrame (&out)[2]);
+
+// Images du jeu perdues faute de slot libre depuis le dernier appel
+uint64_t TakeLostImages();
+
+// Retard de la carte graphique sur le jeu depuis le dernier appel : de l'envoi d'une image d'œil à sa fin (ms)
+struct GpuLag {
+    double average = 0, max = 0;
+};
+GpuLag TakeGpuLag();
+
+// Paire stéréo la plus récente dont l'œil gauche ET l'œil droit sont terminés ; 0 si aucune.
+// newerThan : seulement si les deux images sont plus récentes que celle-ci (numéro seq)
+uint64_t LatestCompletePair(uint64_t newerThan = 0);
 
 void ReleaseFrame(int slot);
 

@@ -21,7 +21,9 @@ bool WritePointer(void** slot, void* value)
     DWORD old = 0;
     if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old))
         return false;
-    *slot = value;
+    // Échange atomique (barrière complète) : ce qui a été écrit avant (l'original du détour) est visible
+    // des autres threads avant la nouvelle entrée
+    InterlockedExchangePointer(slot, value);
     VirtualProtect(slot, sizeof(void*), old, &old);
     FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void*));
     return true;
@@ -34,9 +36,13 @@ bool PatchSlot(void** slot, void* detour, void** original)
         if (p.slot == slot)
             return true; // déjà détournée (table partagée entre deux objets)
     void* previous = *slot;
-    if (!WritePointer(slot, detour))
-        return false;
+    // L'original AVANT l'entrée : le jeu tourne déjà (injection après l'init du renderer) et peut
+    // appeler le détour dès que l'entrée est écrite ; il appellerait sinon un original encore nul
     *original = previous;
+    if (!WritePointer(slot, detour)) {
+        *original = nullptr;
+        return false;
+    }
     g_patches.push_back({slot, previous});
     return true;
 }

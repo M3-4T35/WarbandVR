@@ -11,10 +11,27 @@ std::atomic<HWND> g_window{nullptr};
 WNDPROC g_originalProc = nullptr;
 std::atomic<LONG> g_maxWidth{0}; // taille de fenêtre maximale autorisée (0 = défaut Windows)
 std::atomic<LONG> g_maxHeight{0};
+// Fenêtre d'avant la VR, rendue au jeu à sa fermeture
+RECT g_savedRect{};
+bool g_savedMaximized = false;
+std::atomic<bool> g_haveSavedRect{false};
 
 // Sous-classement : par défaut Windows limite une fenêtre à la taille de l'écran
 LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    // Fermeture : le jeu enregistre la taille de sa fenêtre dans rgl_config.ini en traitant WM_CLOSE. On
+    // lui rend celle d'avant la VR, sinon il s'ouvre ensuite sans VR dans une fenêtre démesurée.
+    if (msg == WM_CLOSE && g_haveSavedRect) {
+        g_haveSavedRect = false;
+        LOG_RENDER("fermeture du jeu : fenetre d'avant la VR remise");
+        if (g_savedMaximized)
+            ShowWindow(hwnd, SW_MAXIMIZE);
+        else
+            SetWindowPos(hwnd, nullptr, g_savedRect.left, g_savedRect.top, g_savedRect.right - g_savedRect.left,
+                         g_savedRect.bottom - g_savedRect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        CallWindowProcW(g_originalProc, hwnd, WM_ENTERSIZEMOVE, 0, 0);
+        CallWindowProcW(g_originalProc, hwnd, WM_EXITSIZEMOVE, 0, 0);
+    }
     const LRESULT result = CallWindowProcW(g_originalProc, hwnd, msg, wp, lp);
     if (msg == WM_GETMINMAXINFO && g_maxWidth > 0) {
         auto* info = reinterpret_cast<MINMAXINFO*>(lp);
@@ -48,9 +65,16 @@ bool ResizeGameWindow(UINT clientWidth, UINT clientHeight)
     GetClientRect(hwnd, &client);
     if (static_cast<UINT>(client.right) == clientWidth && static_cast<UINT>(client.bottom) == clientHeight)
         return true;
+    if (!g_haveSavedRect) {
+        g_savedMaximized = IsZoomed(hwnd);
+        GetWindowRect(hwnd, &g_savedRect);
+        g_haveSavedRect = true;
+    }
     if (IsZoomed(hwnd)) {
-        LOG_RENDER("fenetre du jeu maximisee : pas de redimensionnement");
-        return true;
+        // Le jeu rouvre maximisée une fenêtre qui l'était : sans cela, chaque œil restait à la taille de
+        // l'écran, étirée dans le casque
+        LOG_RENDER("fenetre du jeu maximisee : retablie pour prendre la taille du casque");
+        ShowWindow(hwnd, SW_RESTORE);
     }
 
     const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
@@ -80,6 +104,12 @@ bool ResizeGameWindow(UINT clientWidth, UINT clientHeight)
     return true;
 }
 
+bool GameInFront()
+{
+    HWND hwnd = g_window;
+    return !hwnd || !IsWindow(hwnd) || GetForegroundWindow() == GetAncestor(hwnd, GA_ROOT);
+}
+
 bool BringGameToFront()
 {
     HWND hwnd = g_window;
@@ -89,13 +119,15 @@ bool BringGameToFront()
     if (GetForegroundWindow() == hwnd)
         return true;
     // Windows refuse le premier plan à un processus qui n'a pas reçu la dernière entrée :
-    // un appui simulé sur Alt lève ce verrou
+    // un appui simulé sur Alt lève ce verrou. Relâché après la demande : un appui complet avant ouvrait
+    // le menu de l'autre fenêtre, et Windows refusait.
     INPUT alt[2]{};
     alt[0].type = alt[1].type = INPUT_KEYBOARD;
     alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU;
     alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(2, alt, sizeof(INPUT));
+    SendInput(1, &alt[0], sizeof(INPUT));
     SetForegroundWindow(hwnd);
+    SendInput(1, &alt[1], sizeof(INPUT));
     const bool ok = GetForegroundWindow() == hwnd;
     LOG_RENDER("mise au premier plan du jeu : %s", ok ? "ok" : "refusee par Windows");
     return ok;

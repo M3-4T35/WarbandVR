@@ -2,6 +2,8 @@
 #include "engine/orders.h"
 #include "input/dinput_hook.h"
 #include "input/pointer.h"
+#include "input/sim_hands.h"
+#include "render/game_window.h"
 #include "util/config.h"
 #include "util/log.h"
 #include "xr/xr_session.h"
@@ -10,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -36,17 +39,20 @@ float SwingStartSpeed() { return config::Get(config::Id::SwingSpeed); } // au-de
 float ThrustDominance() { return config::Get(config::Id::ThrustDominance); } // une taille avance aussi
 constexpr ULONGLONG kSwingHoldMs = 40;      // relâché aussitôt : le coup part dès que le jeu l'a armé
 constexpr ULONGLONG kSwingCooldownMs = 250;
+constexpr ULONGLONG kSwingReadMaxMs = 200; // attente maximale d'une lecture de la souris par le jeu
+constexpr ULONGLONG kHandLostMs = 100;     // manette non suivie depuis plus longtemps : geste abandonné
+// Le jeu ignore un cran de molette moins de 0,5 s après le précédent (réglage fMouseScrollTime)
+constexpr ULONGLONG kWheelGapMs = 520;
+constexpr size_t kWheelMax = 4;
+constexpr ULONGLONG kFrontRetryMs = 1000, kFrontRetryMaxMs = 30000;
 constexpr int kSwingMouse = 30;           // mouvement de souris qui donne la direction au jeu
 ULONGLONG SwingWindowMs() { return static_cast<ULONGLONG>(config::Get(config::Id::SwingWindowMs)); } // mesure de la trajectoire
 float SwingMinDistance() { return config::Get(config::Id::SwingMinDistance); } // déplacement minimal (m)
 
 // Touches par défaut du jeu (codes DIK de dinput.h)
 constexpr int kKeyW = 0x11, kKeyA = 0x1E, kKeyS = 0x1F, kKeyD = 0x20;
-constexpr int kKeySpace = 0x39, kKeyF = 0x21, kKeyTab = 0x0F, kKeyEscape = 0x01;
+constexpr int kKeyTab = 0x0F, kKeyEscape = 0x01;
 constexpr int kKeyR = 0x13;  // vue 1re / 3e personne
-constexpr int kKeyE = 0x12;  // coup de pied
-constexpr int kKeyX = 0x2D;  // mode de l'arme (« ToggleWeaponMode » : baïonnette, une / deux mains, lance couchée)
-constexpr int kKeyCtrl = 0x1D;   // Ctrl gauche
 constexpr int kKeyNum1 = 0x4F, kKeyNum3 = 0x51; // pavé numérique : rotation de la caméra de la carte du monde
 // Menu radial : F1-F8 (ordres), 0 (toutes les troupes), 1-3 (infanterie, archers, cavalerie)
 constexpr int kOrderKeys[8] = {0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42};
@@ -58,9 +64,6 @@ constexpr ULONGLONG kTapMs = 80;       // durée d'appui d'une touche envoyée p
 constexpr int kHoldFlag = 0x10000;     // dans la file : touche à maintenir (et non à taper)
 constexpr ULONGLONG kGapMs = 80;
 constexpr ULONGLONG kRecenterHoldMs = 800; // bouton menu tenu : recentrage (sinon Échap)
-constexpr ULONGLONG kWeaponModeHoldMs = 600; // bouton « changer d'arme » tenu : mode de l'arme
-constexpr ULONGLONG kViewHoldMs = 1000;      // clic du stick droit tenu : vue 1re / 3e personne
-constexpr ULONGLONG kAimHoldMs = 1000;       // X tenu : source du réticule (appui court = Échap)
 constexpr float kSnapPush = 0.7f, kSnapRelease = 0.3f; // rotation par crans       // pause entre deux touches d'une séquence
 constexpr ULONGLONG kSettleMs = 200;   // après la dernière touche : le menu du jeu est à jour
 constexpr ULONGLONG kGiveUpMs = 800;   // sans réponse du jeu : on abandonne l'attente
@@ -77,67 +80,90 @@ XrPath Path(XrInstance instance, const char* s)
 // Les chemins sont relatifs à /user/hand/left/ (L) ou /user/hand/right/ (R).
 struct Profile {
     const char* name;
-    // Menu
-    const char* select;
+    bindings::Family family;
+    const char* stick; // stick ou pavé tactile des deux mains
+    const char* trigger;
+    const char* grip;
+    const char* click; // clic du stick
+    const char* primaryL;
     const char* secondaryL;
+    const char* primaryR;
     const char* secondaryR;
-    const char* scroll;
-    const char* rotate; // stick horizontal : rotation de la caméra de la carte
-    const char* ctrl;   // Ctrl maintenu
-    // Combat, main gauche
-    const char* moveL;
-    const char* aimModeL; // source du réticule
-    const char* escapeL;
-    const char* tabL;
-    const char* ordersL;
-    const char* blockL;
-    const char* useL;
-    // Combat, main droite
-    const char* turnR;
-    const char* viewR;
-    const char* weaponR;
-    const char* drawR;   // arc : bander
-    const char* attackR; // attaque de secours (les coups se donnent au geste)
-    const char* shieldR; // mettre / retirer le bouclier
-    // Échap sur un bouton de la main gauche que le runtime laisse au jeu (SteamVR garde le bouton
-    // menu pour son tableau de bord) : appui court = Échap, X tenu = source du réticule en combat
-    const char* escapeAltL = nullptr;
+    const char* menuL; // Échap / recentrage (SteamVR le garde pour son tableau de bord)
 };
 
 const Profile kProfiles[] = {
-    {"/interaction_profiles/khr/simple_controller", "input/select/click", nullptr, nullptr, nullptr,
-     nullptr, nullptr,
-     nullptr, nullptr, "input/menu/click", nullptr, nullptr, nullptr, nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr},
-    {"/interaction_profiles/oculus/touch_controller", "input/trigger/value", "input/y/click", "input/b/click",
-     "input/thumbstick/y", "input/thumbstick/x", "input/squeeze/value",
-     "input/thumbstick", "input/x/click", "input/menu/click", "input/y/click", "input/thumbstick/click",
-     "input/trigger/value", "input/squeeze/value",
-     "input/thumbstick", "input/thumbstick/click", "input/a/click", "input/trigger/value", "input/squeeze/value",
-     "input/b/click", "input/x/click"},
-    {"/interaction_profiles/valve/index_controller", "input/trigger/click", "input/b/click", "input/b/click",
-     "input/thumbstick/y", "input/thumbstick/x", "input/squeeze/value",
-     "input/thumbstick", "input/a/click", nullptr, "input/b/click", "input/thumbstick/click", "input/trigger/click",
-     "input/squeeze/value",
-     "input/thumbstick", "input/thumbstick/click", "input/a/click", "input/trigger/click", "input/squeeze/value",
-     "input/b/click", "input/a/click"},
-    {"/interaction_profiles/htc/vive_controller", "input/trigger/click", "input/squeeze/click",
-     "input/squeeze/click", "input/trackpad/y",
-     "input/trackpad/x", nullptr,
-     "input/trackpad", "input/trackpad/click", "input/menu/click", nullptr, nullptr, "input/trigger/click",
-     "input/squeeze/click",
-     "input/trackpad", "input/trackpad/click", "input/menu/click", "input/trigger/click", "input/squeeze/click"},
-    {"/interaction_profiles/microsoft/motion_controller", "input/trigger/value", "input/squeeze/click",
-     "input/squeeze/click", "input/thumbstick/y",
-     "input/thumbstick/x", nullptr,
-     "input/thumbstick", "input/thumbstick/click", "input/menu/click", "input/trackpad/click", nullptr,
-     "input/trigger/value", "input/squeeze/click",
-     "input/thumbstick", "input/thumbstick/click", "input/trackpad/click", "input/trigger/value",
-     "input/squeeze/click"},
+    {"/interaction_profiles/khr/simple_controller", bindings::Family::Simple, nullptr, "input/select/click", nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, "input/menu/click"},
+    {"/interaction_profiles/oculus/touch_controller", bindings::Family::Touch, "input/thumbstick", "input/trigger/value",
+     "input/squeeze/value", "input/thumbstick/click", "input/x/click", "input/y/click", "input/a/click",
+     "input/b/click", "input/menu/click"},
+    {"/interaction_profiles/valve/index_controller", bindings::Family::Index, "input/thumbstick", "input/trigger/click",
+     "input/squeeze/force", "input/thumbstick/click", "input/a/click", "input/b/click", "input/a/click",
+     "input/b/click", nullptr},
+    {"/interaction_profiles/htc/vive_controller", bindings::Family::Vive, "input/trackpad", "input/trigger/click",
+     "input/squeeze/click", "input/trackpad/click", nullptr, nullptr, "input/menu/click", nullptr, "input/menu/click"},
+    {"/interaction_profiles/microsoft/motion_controller", bindings::Family::Wmr, "input/thumbstick",
+     "input/trigger/value", "input/squeeze/click", "input/thumbstick/click", nullptr, "input/trackpad/click",
+     "input/trackpad/click", nullptr, "input/menu/click"},
 };
 
-bool GetBool(XrSession session, XrAction action, XrPath hand)
+// Manette simulée par le script d'essai (input/sim_hands) : associations du profil Touch, relevées à
+// la création des actions. Rien à lire (test d'un entier) en jeu normal.
+struct SimBinding {
+    XrAction action;
+    int hand;
+    std::string path;
+    const char* profile;
+};
+std::vector<SimBinding> g_simBindings;
+XrPath g_simHands[2]{};
+
+float SimValue(XrAction action, XrPath hand, const char* suffix = "")
 {
+    if (!input::sim::AnyControl())
+        return 0;
+    float best = 0;
+    for (const SimBinding& b : g_simBindings)
+        if (b.action == action && (hand == XR_NULL_PATH || hand == g_simHands[b.hand]) &&
+            strstr(b.profile, input::sim::Profile())) {
+            const float v = input::sim::Control(b.hand, (b.path + suffix).c_str());
+            if (std::fabs(v) > std::fabs(best))
+                best = v;
+        }
+    return best;
+}
+
+// Changement de mode (combat / menus) ou retour du focus : une commande déjà tenue est ignorée jusqu'à
+// son relâchement. Sinon la gâchette d'une parade cliquait dans le menu qui s'ouvre, et celle du clic
+// sur « commencer » armait un coup ou tirait à l'arc à l'entrée en mission.
+struct HeldControl {
+    XrAction action;
+    XrPath hand;
+    unsigned mode;
+    bool ignored;
+};
+std::vector<HeldControl> g_heldControls;
+unsigned g_controlMode = 0;
+
+bool Ignored(XrAction action, XrPath hand, bool pressed)
+{
+    for (HeldControl& c : g_heldControls)
+        if (c.action == action && c.hand == hand) {
+            if (c.mode != g_controlMode)
+                c.mode = g_controlMode, c.ignored = pressed;
+            else if (!pressed)
+                c.ignored = false;
+            return c.ignored;
+        }
+    g_heldControls.push_back({action, hand, g_controlMode, pressed});
+    return pressed;
+}
+
+bool ReadBool(XrSession session, XrAction action, XrPath hand)
+{
+    if (SimValue(action, hand) > 0.5f)
+        return true;
     XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
     gi.action = action;
     gi.subactionPath = hand;
@@ -145,8 +171,16 @@ bool GetBool(XrSession session, XrAction action, XrPath hand)
     return XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &b)) && b.isActive && b.currentState;
 }
 
-float GetFloat(XrSession session, XrAction action, XrPath hand)
+bool GetBool(XrSession session, XrAction action, XrPath hand = XR_NULL_PATH)
 {
+    const bool pressed = ReadBool(session, action, hand);
+    return !Ignored(action, hand, pressed) && pressed;
+}
+
+float ReadFloat(XrSession session, XrAction action, XrPath hand)
+{
+    if (const float sim = SimValue(action, hand))
+        return sim;
     XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
     gi.action = action;
     gi.subactionPath = hand;
@@ -154,12 +188,65 @@ float GetFloat(XrSession session, XrAction action, XrPath hand)
     return XR_SUCCEEDED(xrGetActionStateFloat(session, &gi, &f)) && f.isActive ? f.currentState : 0.0f;
 }
 
+float GetFloat(XrSession session, XrAction action, XrPath hand)
+{
+    const float v = ReadFloat(session, action, hand);
+    return Ignored(action, hand, std::fabs(v) > 0.3f) ? 0.0f : v;
+}
+
 XrVector2f GetVector(XrSession session, XrAction action)
 {
+    const XrVector2f sim{SimValue(action, XR_NULL_PATH, "/x"), SimValue(action, XR_NULL_PATH, "/y")};
+    if (sim.x != 0 || sim.y != 0)
+        return sim;
     XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
     gi.action = action;
     XrActionStateVector2f v{XR_TYPE_ACTION_STATE_VECTOR2F};
     return XR_SUCCEEDED(xrGetActionStateVector2f(session, &gi, &v)) && v.isActive ? v.currentState : XrVector2f{};
+}
+
+// Produit de deux quaternions (x, y, z, w)
+XrQuaternionf Multiply(const XrQuaternionf& a, const XrQuaternionf& b)
+{
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+// Vecteur tourné par un quaternion
+XrVector3f Rotate(const XrQuaternionf& q, const XrVector3f& v)
+{
+    const XrQuaternionf r = Multiply(Multiply(q, {v.x, v.y, v.z, 0.0f}), {-q.x, -q.y, -q.z, q.w});
+    return {r.x, r.y, r.z};
+}
+
+// Main simulée par le script d'essai (input/sim_hands, repris de sr2-vr) : pose donnée dans le repère
+// de la tête. Même orientation pour la poignée (lame selon -z) et la visée.
+XrPosef SimulatedPose(const XrPosef& head, const input::sim::HandTest& t)
+{
+    constexpr float kDegrees = 3.14159265f / 180.0f;
+    // Axes OpenXR : l'avant est -z ; tourner vers la droite = rotation négative autour de +y
+    const float yaw = -t.yaw * kDegrees * 0.5f, pitch = t.pitch * kDegrees * 0.5f;
+    const XrQuaternionf qYaw{0.0f, std::sin(yaw), 0.0f, std::cos(yaw)};
+    const XrQuaternionf qPitch{std::sin(pitch), 0.0f, 0.0f, std::cos(pitch)};
+    XrPosef pose{};
+    pose.orientation = Multiply(head.orientation, Multiply(qYaw, qPitch));
+    const XrVector3f offset = Rotate(head.orientation, {t.x, t.y, t.z});
+    pose.position = {head.position.x + offset.x, head.position.y + offset.y, head.position.z + offset.z};
+    return pose;
+}
+
+// Langue du jeu : language.txt, un code seul (mbLanguageManager::readLanguageCode)
+bool GameInFrench()
+{
+    char dir[MAX_PATH]{}, code[8]{};
+    if (!GetEnvironmentVariableA("APPDATA", dir, MAX_PATH))
+        return false;
+    FILE* f = nullptr;
+    if (fopen_s(&f, (std::string(dir) + "\\Mount&Blade Warband WSE2\\language.txt").c_str(), "r") != 0 || !f)
+        return false;
+    const bool french = fgets(code, sizeof(code), f) && !strncmp(code, "fr", 2);
+    fclose(f);
+    return french;
 }
 
 } // namespace
@@ -167,8 +254,9 @@ XrVector2f GetVector(XrSession session, XrAction action)
 bool XrControls::Init(XrInstance instance, XrSession session)
 {
     instance_ = instance;
-    // Langue des libellés à nous (choix des troupes) : celle de l'outil de configuration
-    french_ = config::LoadLanguage(config::DefaultPath()) == config::Lang::French;
+    // Langue des libellés à nous (choix des troupes, touches) : français si l'outil de configuration ou le jeu
+    // l'est (l'outil démarre en anglais, beaucoup ne le changent pas)
+    french_ = config::LoadLanguage(config::DefaultPath()) == config::Lang::French || GameInFrench();
     hands_[0] = Path(instance, "/user/hand/left");
     hands_[1] = Path(instance, "/user/hand/right");
 
@@ -191,35 +279,35 @@ bool XrControls::Init(XrInstance instance, XrSession session)
         }
         return XR_SUCCEEDED(xrCreateAction(set, &ci, &a));
     };
+    // Boutons bruts, dans les deux jeux (un seul est actif à la fois)
+    static const struct {
+        const char* name;
+        const char* label;
+    } kButtonActions[bindings::kButtons] = {
+        {"left_trigger", "Gachette gauche"},   {"left_grip", "Poignee gauche"},
+        {"left_stick", "Clic du stick gauche"}, {"left_primary", "X"},
+        {"left_secondary", "Y"},                {"right_trigger", "Gachette droite"},
+        {"right_grip", "Poignee droite"},       {"right_stick", "Clic du stick droit"},
+        {"right_primary", "A"},                 {"right_secondary", "B"}};
+    const auto makeButtons = [&](XrActionSet set, int s, const char* prefix) {
+        bool ok = makeAction(set, menuButton_[s], XR_ACTION_TYPE_BOOLEAN_INPUT,
+                             (std::string(prefix) + "menu_button").c_str(), "Bouton menu", false);
+        for (int c = 0; ok && c < bindings::kButtons; ++c)
+            ok = makeAction(set, buttons_[s][c], XR_ACTION_TYPE_FLOAT_INPUT,
+                            (std::string(prefix) + kButtonActions[c].name).c_str(), kButtonActions[c].label, false);
+        return ok;
+    };
     const bool created =
         makeSet(menuSet_, "menu", "Menus", 0) && makeSet(combatSet_, "combat", "Combat", 0) &&
+        makeButtons(menuSet_, 0, "menu_") && makeButtons(combatSet_, 1, "") &&
         makeAction(menuSet_, aim_, XR_ACTION_TYPE_POSE_INPUT, "aim", "Viser", true) &&
-        makeAction(menuSet_, select_, XR_ACTION_TYPE_BOOLEAN_INPUT, "select", "Cliquer", true) &&
-        makeAction(menuSet_, secondary_, XR_ACTION_TYPE_BOOLEAN_INPUT, "secondary", "Clic droit", true) &&
         makeAction(menuSet_, scroll_, XR_ACTION_TYPE_FLOAT_INPUT, "scroll", "Defiler", true) &&
-        makeAction(menuSet_, closeOrders_, XR_ACTION_TYPE_BOOLEAN_INPUT, "close_orders", "Fermer la vue strategique",
-                   false) &&
         makeAction(menuSet_, rotate_, XR_ACTION_TYPE_FLOAT_INPUT, "rotate", "Tourner la carte", true) &&
-        makeAction(menuSet_, ctrl_, XR_ACTION_TYPE_BOOLEAN_INPUT, "ctrl", "Ctrl", true) &&
-        makeAction(menuSet_, menuEscape_, XR_ACTION_TYPE_BOOLEAN_INPUT, "menu_escape", "Echap (menus)", false) &&
         makeAction(combatSet_, move_, XR_ACTION_TYPE_VECTOR2F_INPUT, "move", "Se deplacer", false) &&
         makeAction(combatSet_, turn_, XR_ACTION_TYPE_VECTOR2F_INPUT, "turn", "Tourner", false) &&
-        makeAction(combatSet_, attack_, XR_ACTION_TYPE_BOOLEAN_INPUT, "attack", "Attaquer", false) &&
-        makeAction(combatSet_, block_, XR_ACTION_TYPE_FLOAT_INPUT, "block", "Bloquer", false) &&
-        makeAction(combatSet_, aimMode_, XR_ACTION_TYPE_BOOLEAN_INPUT, "aim_mode", "Source du reticule", false) &&
-        makeAction(combatSet_, view_, XR_ACTION_TYPE_BOOLEAN_INPUT, "view",
-                   "Coup de pied (appui) / vue 1re-3e personne (tenu)", false) &&
-        makeAction(combatSet_, use_, XR_ACTION_TYPE_FLOAT_INPUT, "use", "Utiliser", false) &&
-        makeAction(combatSet_, draw_, XR_ACTION_TYPE_FLOAT_INPUT, "draw", "Bander l'arc", false) &&
-        makeAction(combatSet_, weapon_, XR_ACTION_TYPE_FLOAT_INPUT, "weapon", "Changer d'arme", false) &&
-        makeAction(combatSet_, tabMenu_, XR_ACTION_TYPE_BOOLEAN_INPUT, "tab_menu", "Menu Tab", false) &&
-        makeAction(combatSet_, orders_, XR_ACTION_TYPE_BOOLEAN_INPUT, "orders", "Vue strategique", false) &&
-        makeAction(combatSet_, escape_, XR_ACTION_TYPE_BOOLEAN_INPUT, "escape", "Echap", false) &&
-        makeAction(combatSet_, escapeAlt_, XR_ACTION_TYPE_BOOLEAN_INPUT, "escape_alt",
-                   "Echap (appui court) / source du reticule (tenu)", false) &&
-        makeAction(combatSet_, shield_, XR_ACTION_TYPE_BOOLEAN_INPUT, "shield", "Bouclier", false) &&
         makeAction(combatSet_, handPose_, XR_ACTION_TYPE_POSE_INPUT, "hand_pose", "Mains", true) &&
-        makeAction(combatSet_, combatAim_, XR_ACTION_TYPE_POSE_INPUT, "aim_pose", "Viser (combat)", true);
+        makeAction(combatSet_, combatAim_, XR_ACTION_TYPE_POSE_INPUT, "aim_pose", "Viser (combat)", true) &&
+        makeAction(combatSet_, haptic_, XR_ACTION_TYPE_VIBRATION_OUTPUT, "haptic", "Vibration", true);
     if (!created) {
         LOG_XR("ERREUR : creation des actions, manettes desactivees");
         return false;
@@ -227,9 +315,13 @@ bool XrControls::Init(XrInstance instance, XrSession session)
 
     // Associations : une suggestion par profil, avec les actions des deux jeux
     int suggested = 0;
+    g_simHands[0] = hands_[0], g_simHands[1] = hands_[1];
+    g_simBindings.clear();
     for (const Profile& p : kProfiles) {
         std::vector<XrActionSuggestedBinding> b;
         auto add = [&](XrAction a, bool right, const char* rel) {
+            if (rel)
+                g_simBindings.push_back({a, right ? 1 : 0, rel, p.name});
             if (rel)
                 b.push_back({a, Path(instance, (std::string(right ? "/user/hand/right/" : "/user/hand/left/") + rel)
                                                    .c_str())});
@@ -238,29 +330,21 @@ bool XrControls::Init(XrInstance instance, XrSession session)
             add(aim_, h, "input/aim/pose");
             add(handPose_, h, "input/grip/pose"); // pose de préhension : axe d'un objet tenu
             add(combatAim_, h, "input/aim/pose");
-            add(select_, h, p.select);
-            add(secondary_, h, h ? p.secondaryR : p.secondaryL);
-            add(scroll_, h, p.scroll);
-            add(rotate_, h, p.rotate);
-            add(ctrl_, h, p.ctrl);
+            add(haptic_, h, "output/haptic"); // présent sur tous les profils gérés
+            if (p.stick) {
+                add(scroll_, h, (std::string(p.stick) + "/y").c_str());
+                add(rotate_, h, (std::string(p.stick) + "/x").c_str());
+            }
         }
-        add(move_, false, p.moveL);
-        add(aimMode_, false, p.aimModeL);
-        add(escape_, false, p.escapeL);
-        add(menuEscape_, false, p.escapeL); // même bouton dans les menus
-        add(menuEscape_, false, p.escapeAltL);
-        add(escapeAlt_, false, p.escapeAltL);
-        add(tabMenu_, false, p.tabL);
-        add(orders_, false, p.ordersL);
-        add(closeOrders_, false, p.ordersL); // même bouton dans les menus
-        add(block_, false, p.blockL);
-        add(use_, false, p.useL);
-        add(turn_, true, p.turnR);
-        add(view_, true, p.viewR);
-        add(weapon_, true, p.weaponR);
-        add(draw_, true, p.drawR);
-        add(attack_, true, p.attackR);
-        add(shield_, true, p.shieldR);
+        add(move_, false, p.stick);
+        add(turn_, true, p.stick);
+        const char* const paths[bindings::kButtons] = {p.trigger, p.grip, p.click, p.primaryL, p.secondaryL,
+                                                       p.trigger, p.grip, p.click, p.primaryR, p.secondaryR};
+        for (int s = 0; s < 2; ++s) {
+            add(menuButton_[s], false, p.menuL);
+            for (int c = 0; c < bindings::kButtons; ++c)
+                add(buttons_[s][c], c >= static_cast<int>(bindings::Control::RightTrigger), paths[c]);
+        }
 
         XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
         sb.interactionProfile = Path(instance, p.name);
@@ -316,6 +400,7 @@ void XrControls::Shutdown()
 
 void XrControls::ReleaseAll()
 {
+    ++g_controlMode; // commandes encore tenues : à relâcher avant de compter
     const HandPose none[2]{};
     PublishHands(none);
     input::SetPointerTarget(false, 0, 0);
@@ -323,7 +408,8 @@ void XrControls::ReleaseAll()
     tapKey_ = 0;
     EndFlagPlacement();
     menuButtonDown_ = menuButtonLong_ = false;
-    aimModeDown_ = aimModeLong_ = false;
+    machine_.Reset();
+    std::fill(std::begin(buttonDown_), std::end(buttonDown_), false);
     snapLatched_ = false;
     keyQueue_.clear();
     pending_ = false;
@@ -331,14 +417,27 @@ void XrControls::ReleaseAll()
     radial_.open = false;
     radial_.highlight = -1;
     radialArmed_ = false;
-    leftButtonHeld_ = rightButtonHeld_ = weaponDown_ = false;
+    leftButtonHeld_ = rightButtonHeld_ = false;
     swing_ = Swing::Idle;
     haveLastHand_ = false;
     SetSwingBusy(false);
     SetBladeSpeed(0);
     drawing_ = false;
-    triggerHeld_ = false;
+    triggerHeld_ = throwReady_ = false;
+    wheelQueue_.clear();
     SetDrawing(false);
+}
+
+void XrControls::QueueWheel(int notch)
+{
+    if (wheelQueue_.size() < kWheelMax)
+        wheelQueue_.push_back(notch);
+}
+
+XrVector3f XrControls::Screen::ToSpace(const XrVector3f& p) const
+{
+    const XrVector3f r = Rotate(pose.orientation, p);
+    return {r.x + pose.position.x, r.y + pose.position.y, r.z + pose.position.z};
 }
 
 bool XrControls::Update(XrSession session, XrSpace space, XrTime time, const XrPosef* head, bool focused,
@@ -353,7 +452,7 @@ bool XrControls::Update(XrSession session, XrSpace space, XrTime time, const XrP
         if (combat)
             ordersOpen_ = closeHeld_ = false; // retour au combat : la vue stratégique est fermée
         else
-            closeDown_ = true; // X encore tenu à l'ouverture : il faut le relâcher avant de refermer
+            closeDown_ = true; // bouton encore tenu à l'ouverture : il faut le relâcher avant de refermer
         combatMode_ = combat;
         LOG_XR("manettes en mode %s", combat ? "combat" : "menus");
     }
@@ -370,8 +469,9 @@ bool XrControls::Update(XrSession session, XrSpace space, XrTime time, const XrP
     sync.activeActionSets = &active;
     xrSyncActions(session, &sync);
     ProcessKeyQueue();
-    UpdateMenuButton(GetBool(session, combat ? escape_ : menuEscape_, XR_NULL_PATH));
 
+    if (input::sim::AnyControl())
+        SetProfile(input::sim::Profile());
     // Profil de manette réellement utilisé par le runtime (une fois)
     if (!loggedProfile_) {
         for (int h = 0; h < 2; ++h) {
@@ -383,29 +483,100 @@ bool XrControls::Update(XrSession session, XrSpace space, XrTime time, const XrP
                 XR_SUCCEEDED(xrPathToString(instance_, ps.interactionProfile, sizeof(name), &len, name))) {
                 LOG_XR("manette %s : profil %s", h ? "droite" : "gauche", name);
                 loggedProfile_ = true;
+                SetProfile(name);
             }
         }
     }
 
+    // Affectation relue à chaque fois : modifiable à tout moment (panneau, outil de configuration)
+    map_ = bindings::Effective(family_);
     bool onScreen = false;
     if (combat) {
         handState_[0].valid = handState_[1].valid = false; // pas de manettes affichées en combat
         rayLength_ = 0;
         UpdateCombat(session, space, time, head);
     } else {
-        UpdateMenu(session, space, time, focused, screenActive, screen, hit, onScreen);
+        UpdateMenu(session, space, time, head, screenActive, screen, hit, onScreen);
     }
     return onScreen;
 }
 
-void XrControls::UpdateMenu(XrSession session, XrSpace space, XrTime time, bool /*focused*/, bool screenActive,
+void XrControls::SetProfile(const char* name)
+{
+    for (const Profile& p : kProfiles)
+        if ((strstr(p.name, name) || strstr(name, p.name)) && p.family != family_) {
+            family_ = p.family;
+            LOG_XR("manettes : touches du profil %s", p.name);
+        }
+}
+
+// État des boutons, avec hystérésis (une gâchette qui oscille autour du seuil relâchait la parade ou l'arc)
+void XrControls::ReadButtons(XrSession session, bool (&down)[bindings::kControls])
+{
+    for (int c = 0; c < bindings::kButtons; ++c) {
+        const float v = GetFloat(session, buttons_[combatMode_ ? 1 : 0][c], XR_NULL_PATH);
+        down[c] = buttonDown_[c] = v > (buttonDown_[c] ? kTriggerRelease : kActionThreshold);
+    }
+}
+
+// Commandes qui sont de simples touches du jeu : tenues avec le bouton, ou tapées. enabled = false :
+// touches relâchées, rien d'envoyé.
+void XrControls::ApplyKeys(bindings::Layer layer, bool enabled)
+{
+    using bindings::Function;
+    for (int i = 0; i < bindings::kFunctions; ++i) {
+        const auto f = static_cast<Function>(i);
+        const int key = bindings::KeyOf(f);
+        if (!key || !bindings::Allowed(f, layer))
+            continue;
+        // Échap dans les menus : traité comme le bouton menu (tenu = recentrage), par UpdateMenuButton
+        const bool menuButton = f == Function::Escape && layer == bindings::Layer::Menu;
+        if (enabled && !menuButton && machine_.Tapped(f)) {
+            SendKeys({key});
+            if (f == Function::View)
+                NoteManualViewToggle();
+            LOG_XR("commande : %s (touche 0x%02X)", bindings::FunctionKey(f), key);
+        }
+        if (bindings::KeyIsHeld(f))
+            input::InjectKey(key, (enabled && machine_.Held(f)) || tapKey_ == key);
+    }
+    if (machine_.Tapped(Function::Recenter)) {
+        recenterRequest_ = true;
+        haveLastHand_ = false; // les poses vont sauter : pas de faux geste d'attaque
+        LOG_XR("commande : recentrage");
+    }
+}
+
+// Bouton qui donne cette commande en combat (vide si aucun)
+std::wstring XrControls::ButtonFor(bindings::Function f) const
+{
+    for (const auto* list : {map_.press, map_.hold})
+        for (int c = 0; c < bindings::kControls; ++c)
+            if (list[c] == f)
+                return bindings::ControlName(static_cast<bindings::Control>(c), family_, Language());
+    return {};
+}
+
+void XrControls::UpdateMenu(XrSession session, XrSpace space, XrTime time, const XrPosef* head, bool screenActive,
                             const Screen& screen, XrVector3f& hit, bool& onScreen)
 {
-    // Vue stratégique ouverte par X : le même bouton la referme (Retour arrière). Dans les
-    // autres menus, X n'envoie rien (Retour arrière effacerait du texte).
-    const bool close = GetBool(session, closeOrders_, XR_NULL_PATH);
+    using bindings::Control;
+    using bindings::Function;
+    bool down[bindings::kControls]{};
+    ReadButtons(session, down);
+    // Vue stratégique ouverte par nos commandes : le même bouton la referme (Retour arrière). Dans les
+    // autres menus il n'envoie rien (Retour arrière effacerait du texte).
+    bool close = false;
+    for (int c = 0; c < bindings::kButtons; ++c)
+        for (Function f : {map_.press[c], map_.hold[c]})
+            if (down[c] && (ordersOpen_ || closeHeld_) && (f == Function::Orders || f == Function::OrderMap)) {
+                close = true;
+                down[c] = false; // sa commande des menus n'est pas donnée
+            }
+    machine_.Update(down, map_.menu, nullptr, GetTickCount64());
+    UpdateMenuButton(GetBool(session, menuButton_[0]) || machine_.Held(Function::Escape));
     if (ordersOpen_ && close && !closeDown_) {
-        LOG_XR("X : fermeture de la vue strategique");
+        LOG_XR("fermeture de la vue strategique");
         input::InjectKey(0x0E, true);
         closeHeld_ = true;
     } else if (closeHeld_ && !close) {
@@ -415,28 +586,23 @@ void XrControls::UpdateMenu(XrSession session, XrSpace space, XrTime time, bool 
     }
     closeDown_ = close;
 
-    // Échap (bouton menu), Ctrl (poignée d'une main), rotation de la carte (stick horizontal,
-    // s'il domine le vertical qui fait défiler) : touches tenues tant que le bouton l'est
+    // Touches choisies par le joueur (Ctrl, inventaire...) : pas pendant la saisie d'un texte
+    ApplyKeys(bindings::Layer::Menu, !screen.keyboard);
+    // Rotation de la carte : stick horizontal, s'il domine le vertical qui fait défiler
     float rot = 0;
-    bool ctrl = false;
     for (int h = 0; h < 2; ++h) {
         const float x = GetFloat(session, rotate_, hands_[h]);
         const float y = GetFloat(session, scroll_, hands_[h]);
         if (std::fabs(x) > kScrollThreshold && std::fabs(x) > std::fabs(y))
             rot = x;
-        ctrl = ctrl || GetBool(session, ctrl_, hands_[h]);
     }
-    input::InjectKey(kKeyCtrl, ctrl);
     input::InjectKey(kKeyNum1, rot > 0); // sens validé au casque
     input::InjectKey(kKeyNum3, rot < 0);
 
-    bool select[2]{}, secondary[2]{};
+    const bool select[2] = {down[static_cast<int>(Control::LeftTrigger)], down[static_cast<int>(Control::RightTrigger)]};
     float scroll[2]{};
-    for (int h = 0; h < 2; ++h) {
-        select[h] = GetBool(session, select_, hands_[h]);
-        secondary[h] = GetBool(session, secondary_, hands_[h]);
+    for (int h = 0; h < 2; ++h)
         scroll[h] = GetFloat(session, scroll_, hands_[h]);
-    }
 
     // La main qui clique devient la main qui pointe
     bool pressed[2]{};
@@ -451,8 +617,8 @@ void XrControls::UpdateMenu(XrSession session, XrSpace space, XrTime time, bool 
             }
         }
         selectDown_[h] = select[h];
-        // Gâchette, bouton secondaire ou molette d'une manette : fin du mode classique (souris)
-        if (select[h] || secondary[h] || std::fabs(scroll[h]) > 0.5f)
+        // Bouton ou molette d'une manette : fin du mode classique (souris)
+        if (machine_.Any() || std::fabs(scroll[h]) > 0.5f)
             input::NoteControllerActivity();
     }
 
@@ -465,26 +631,51 @@ void XrControls::UpdateMenu(XrSession session, XrSpace space, XrTime time, bool 
                               (l.locationFlags & needed) == needed;
         if (handState_[h].valid)
             handState_[h].pose = l.pose;
+        // Essais sans casque : main du script, ou manette pointée sur un point de l'écran
+        input::sim::HandTest t = input::sim::DefaultHand(h);
+        float pu = 0, pv = 0;
+        bool onPanel = false; // point du panneau des touches plutôt que de l'écran
+        const bool point = input::sim::Point(h, pu, pv, onPanel) && (!onPanel || screen.mapping);
+        if (head && (input::sim::Hand(h, t) || point)) {
+            XrPosef p = SimulatedPose(*head, t);
+            if (point) {
+                XrVector3f target = screen.ToSpace({(pu - 0.5f) * screen.width, (0.5f - pv) * screen.height, -screen.distance});
+                if (onPanel) {
+                    const XrVector3f o = Rotate(screen.mappingPose.orientation, {(pu - 0.5f) * screen.mappingWidth, (0.5f - pv) * screen.mappingHeight, 0});
+                    target = {screen.mappingPose.position.x + o.x, screen.mappingPose.position.y + o.y, screen.mappingPose.position.z + o.z};
+                }
+                const float x = target.x - p.position.x, y = target.y - p.position.y, z = target.z - p.position.z;
+                const float yaw = std::atan2(-x, -z) / 2, pitch = std::atan2(y, std::sqrt(x * x + z * z)) / 2;
+                p.orientation = Multiply({0, std::sin(yaw), 0, std::cos(yaw)}, {std::sin(pitch), 0, 0, std::cos(pitch)});
+            }
+            handState_[h].pose = p;
+            handState_[h].valid = true;
+        }
     }
 
     // Rayon de la main active -> plan de l'écran virtuel
     float u = 0, v = 0;
     rayLength_ = 0;
-    keyboardHover_ = keyboardClick_ = false;
+    keyboardHover_ = keyboardClick_ = mappingHover_ = mappingClick_ = false;
     if (screenActive && handState_[activeHand_].valid) {
         const XrQuaternionf& q = handState_[activeHand_].pose.orientation;
         const XrVector3f& p = handState_[activeHand_].pose.position;
         const float dx = -2 * (q.x * q.z + q.y * q.w);
         const float dy = -2 * (q.y * q.z - q.x * q.w);
         const float dz = -(1 - 2 * (q.x * q.x + q.y * q.y));
-        if (dz < -1e-4f) {
-            const float t = (-screen.distance - p.z) / dz;
-            const float x = p.x + t * dx, y = p.y + t * dy;
+        // Rayon dans le repère de l'écran
+        const XrQuaternionf toScreen{-screen.pose.orientation.x, -screen.pose.orientation.y, -screen.pose.orientation.z,
+                                     screen.pose.orientation.w};
+        const XrVector3f& so = screen.pose.position;
+        const XrVector3f sp = Rotate(toScreen, {p.x - so.x, p.y - so.y, p.z - so.z}), sd = Rotate(toScreen, {dx, dy, dz});
+        if (sd.z < -1e-4f) {
+            const float t = (-screen.distance - sp.z) / sd.z;
+            const float x = sp.x + t * sd.x, y = sp.y + t * sd.y;
             if (t > 0 && std::fabs(x) <= screen.width / 2 && std::fabs(y) <= screen.height / 2) {
                 onScreen = true;
                 u = x / screen.width + 0.5f;
                 v = 0.5f - y / screen.height;
-                hit = {x, y, -screen.distance};
+                hit = screen.ToSpace({x, y, -screen.distance});
                 rayLength_ = t;
             } else if (t > 0 && screen.keyboard && std::fabs(x) <= screen.keyboardWidth / 2 &&
                        std::fabs(y - screen.keyboardY) <= screen.keyboardHeight / 2) {
@@ -493,7 +684,24 @@ void XrControls::UpdateMenu(XrSession session, XrSpace space, XrTime time, bool 
                 keyboardU_ = x / screen.keyboardWidth + 0.5f;
                 keyboardV_ = 0.5f - (y - screen.keyboardY) / screen.keyboardHeight;
                 keyboardClick_ = pressed[activeHand_];
-                hit = {x, y, -screen.distance};
+                hit = screen.ToSpace({x, y, -screen.distance});
+                rayLength_ = t;
+            }
+        }
+        if (screen.mapping && !onScreen && !keyboardHover_) {
+            // Panneau des touches, tourné vers le joueur : rayon ramené dans son repère (face à +z)
+            const XrQuaternionf& r = screen.mappingPose.orientation;
+            const XrQuaternionf inverse{-r.x, -r.y, -r.z, r.w};
+            const XrVector3f& c = screen.mappingPose.position;
+            const XrVector3f lp = Rotate(inverse, {p.x - c.x, p.y - c.y, p.z - c.z}), ld = Rotate(inverse, {dx, dy, dz});
+            const float t = ld.z < -1e-4f ? -lp.z / ld.z : -1.0f;
+            const float x = lp.x + t * ld.x, y = lp.y + t * ld.y;
+            if (t > 0 && std::fabs(x) <= screen.mappingWidth / 2 && std::fabs(y) <= screen.mappingHeight / 2) {
+                mappingHover_ = true;
+                keyboardU_ = x / screen.mappingWidth + 0.5f;
+                keyboardV_ = 0.5f - y / screen.mappingHeight;
+                mappingClick_ = pressed[activeHand_];
+                hit = {p.x + t * dx, p.y + t * dy, p.z + t * dz};
                 rayLength_ = t;
             }
         }
@@ -510,7 +718,7 @@ void XrControls::UpdateMenu(XrSession session, XrSpace space, XrTime time, bool 
         input::SetPointerButton(true, leftWanted);
         leftButtonHeld_ = leftWanted;
     }
-    const bool rightWanted = onScreen && secondary[activeHand_];
+    const bool rightWanted = onScreen && machine_.Held(Function::RightClick);
     if (rightWanted != rightButtonHeld_) {
         input::SetPointerButton(false, rightWanted);
         rightButtonHeld_ = rightWanted;
@@ -544,9 +752,26 @@ bool XrControls::UpdateSwing(XrSpace space, XrTime time, const XrPosef* head)
     XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
     loc.next = &vel;
     const XrSpaceLocationFlags needed = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
-    if (!head || combatHandSpaces_[1] == XR_NULL_HANDLE ||
-        XR_FAILED(xrLocateSpace(combatHandSpaces_[1], space, time, &loc)) || (loc.locationFlags & needed) != needed) {
+    input::sim::HandTest sim;
+    bool tracked = true;
+    if (head && input::sim::Hand(1, sim))
+        loc.pose = SimulatedPose(*head, sim); // vitesse par différence
+    else
+        tracked = head && combatHandSpaces_[1] != XR_NULL_HANDLE &&
+                  XR_SUCCEEDED(xrLocateSpace(combatHandSpaces_[1], space, time, &loc)) &&
+                  (loc.locationFlags & needed) == needed;
+    if (!tracked) {
+        // Manette perdue (hors de vue des caméras, éteinte) : une coupure très courte ne change rien,
+        // puis plus de lame rapide ni de mesure ; un coup déjà donné au jeu va à son terme
+        if (haveLastHand_)
+            handLostMs_ = now;
         haveLastHand_ = false;
+        if (now - handLostMs_ >= kHandLostMs) {
+            SetBladeSpeed(0);
+            if (swing_ == Swing::Measuring)
+                swing_ = Swing::Idle;
+        }
+        AdvanceSwing(now);
         return swing_ == Swing::Held;
     }
     const XrVector3f pos = loc.pose.position;
@@ -618,9 +843,9 @@ bool XrControls::UpdateSwing(XrSpace space, XrTime time, const XrPosef* head)
             kind = "estoc";
             swingDx_ = 0, swingDy_ = kSwingMouse; // souris vers le bas
         } else if (ar > au) {
-            // Sens choisi au test casque : main vers la gauche -> taille par la gauche
-            kind = right < 0 ? "taille par la gauche" : "taille par la droite";
-            swingDx_ = right < 0 ? -kSwingMouse : kSwingMouse, swingDy_ = 0;
+            // Sens choisi au test casque : main vers la gauche -> coup qui part de la droite du joueur
+            kind = right < 0 ? "taille vers la gauche" : "taille vers la droite";
+            swingDx_ = right < 0 ? kSwingMouse : -kSwingMouse, swingDy_ = 0;
         }
         if (!kind) {
             swing_ = Swing::Idle; // main qui monte : préparation, pas un coup
@@ -629,6 +854,7 @@ bool XrControls::UpdateSwing(XrSpace space, XrTime time, const XrPosef* head)
         input::InjectMouseMove(swingDx_, swingDy_);
         swing_ = Swing::Aiming;
         swingSinceMs_ = now;
+        swingReads_ = input::MouseReads();
         if (loggedSwings_ < 300) {
             LOG_XR("geste : %s (%.2f m en %llu ms ; avant %.2f, droite %.2f, haut %.2f)", kind, dist, SwingWindowMs(),
                    forward, right, up);
@@ -637,26 +863,48 @@ bool XrControls::UpdateSwing(XrSpace space, XrTime time, const XrPosef* head)
         break;
     }
 
-    case Swing::Aiming:
-        // Frame suivante : le jeu a vu la direction ; bouton enfoncé, puis visée remise en place
-        input::InjectMouseMove(-swingDx_, -swingDy_);
-        swing_ = Swing::Held;
-        swingSinceMs_ = now;
-        break;
-
-    case Swing::Held:
-        if (now - swingSinceMs_ >= kSwingHoldMs) {
-            swing_ = Swing::Cooldown;
-            swingSinceMs_ = now;
-        }
-        break;
-
-    case Swing::Cooldown:
-        if (now - swingSinceMs_ >= kSwingCooldownMs)
-            swing_ = Swing::Idle;
+    default:
+        AdvanceSwing(now);
         break;
     }
     return swing_ == Swing::Held;
+}
+
+// Suite d'un geste reconnu. Chaque étape attend que le jeu ait lu la précédente (il peut tourner moins
+// vite que le casque) : direction, bouton enfoncé, bouton relâché, puis visée remise en place. Le
+// mouvement inverse donné en même temps que le bouton était lu dans la même image et l'emportait :
+// coup par le haut et estoc échangés.
+void XrControls::AdvanceSwing(unsigned long long now)
+{
+    const unsigned reads = input::MouseReads() - swingReads_;
+    const bool late = now - swingSinceMs_ >= kSwingReadMaxMs; // le jeu ne lit plus : on n'attend pas
+    switch (swing_) {
+    case Swing::Aiming:
+        if (reads < 1 && !late)
+            return;
+        swing_ = Swing::Held;
+        break;
+    case Swing::Held:
+        if ((reads < 1 && !late) || now - swingSinceMs_ < kSwingHoldMs)
+            return;
+        swing_ = Swing::Releasing;
+        break;
+    case Swing::Releasing:
+        if (reads < 1 && !late)
+            return;
+        input::InjectMouseMove(-swingDx_, -swingDy_);
+        swing_ = Swing::Cooldown;
+        break;
+    case Swing::Cooldown:
+        if (now - swingSinceMs_ < kSwingCooldownMs)
+            return;
+        swing_ = Swing::Idle;
+        break;
+    default:
+        return;
+    }
+    swingSinceMs_ = now;
+    swingReads_ = input::MouseReads();
 }
 
 namespace {
@@ -726,7 +974,9 @@ void XrControls::ProcessKeyQueue()
             // Le drapeau suit la visée du jeu : réticule sur la main gauche pendant le placement
             flagSavedAim_ = GetAimSource();
             SetAimSource(AimSource::LeftHand);
-            LOG_XR("tenez cette position : placement du drapeau a la main gauche (clic du stick gauche pour valider)");
+            const std::wstring button = ButtonFor(bindings::Function::Orders);
+            hint_ = (french_ ? L"Placez le drapeau avec la main gauche — pour valider : " : L"Place the flag with your left hand — to confirm: ") + button;
+            LOG_XR("tenez cette position : placement du drapeau a la main gauche (bouton des ordres pour valider)");
         } else {
             tapKey_ = next;
             input::InjectKey(tapKey_, true);
@@ -781,9 +1031,10 @@ void XrControls::UpdateRadial(bool toggle, bool back, const XrVector2f& stick)
             CloseRadial("bouton des ordres");
         } else {
             radial_.open = true;
+            radialCentered_ = false; // stick déjà poussé (marche) : à recentrer avant de viser
             path_.clear();
             pending_ = false;
-            LOG_XR("X : menu radial des ordres");
+            LOG_XR("menu radial des ordres");
         }
     }
     if (!radial_.open)
@@ -852,6 +1103,10 @@ void XrControls::UpdateRadial(bool toggle, bool back, const XrVector2f& stick)
         }
         radial_.labels[n] = french_ ? L"Carte des ordres" : L"Order map";
         radialKeys_[n++] = kKeyBack;
+        if (tabInRadial_) {
+            radial_.labels[n] = french_ ? L"Quitter (Tab)" : L"Leave (Tab)";
+            radialKeys_[n++] = kKeyTab;
+        }
     } else {
         radial_.groups = false;
         auto it = labelCache_.find(PathKey());
@@ -875,6 +1130,9 @@ void XrControls::UpdateRadial(bool toggle, bool back, const XrVector2f& stick)
 
     // Stick : viser une entrée, le relâcher pour la valider
     const float mag = std::sqrt(stick.x * stick.x + stick.y * stick.y);
+    radialCentered_ = radialCentered_ || mag < kRadialRelease;
+    if (!radialCentered_)
+        return;
     if (mag > kRadialSelect) {
         constexpr float kTwoPi = 6.2831853f; // angle depuis le haut, sens horaire ; entrée 0 en haut
         float a = std::atan2(stick.x, stick.y);
@@ -897,6 +1155,11 @@ void XrControls::UpdateRadial(bool toggle, bool back, const XrVector2f& stick)
         SendKeys({kKeyBack});
         ordersOpen_ = true; // la carte s'ouvre : X la refermera depuis l'écran virtuel
         CloseRadial("carte des ordres");
+        return;
+    }
+    if (key == kKeyTab) {
+        SendKeys({kKeyTab});
+        CloseRadial("Tab");
         return;
     }
     // Menu du jeu ouvert sur ce niveau : la touche seule ; sinon tout le chemin
@@ -940,21 +1203,72 @@ void XrControls::UpdateCombat(XrSession session, XrSpace space, XrTime time, con
             hands[h].aqx = a.pose.orientation.x, hands[h].aqy = a.pose.orientation.y;
             hands[h].aqz = a.pose.orientation.z, hands[h].aqw = a.pose.orientation.w;
         }
+        // Essais sans casque : la main du script remplace la manette
+        input::sim::HandTest sim;
+        if (head && input::sim::Hand(h, sim)) {
+            const XrQuaternionf aim = SimulatedPose(*head, sim).orientation;
+            sim.pitch += input::sim::GripTilt();
+            const XrPosef p = SimulatedPose(*head, sim);
+            hands[h] = {true, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w,
+                        p.position.x, p.position.y, p.position.z, true, aim.x, aim.y, aim.z, aim.w};
+            sim.pitch -= input::sim::GripTilt();
+            if (!simLogged_[h]) {
+                simLogged_[h] = true;
+                LOG_XR("manettes : main %s simulee par le script d'essai (%.0f degres a droite, %.0f vers le haut)",
+                       h ? "droite" : "gauche", sim.yaw, sim.pitch);
+            }
+        }
     }
     PublishHands(hands);
+
+    // Vibrations demandées par le combat (coup porté, paré, reçu) ; toujours consommées
+    const float hapticGain = input::ClassicMode() ? 0.0f : config::Get(config::Id::Haptics);
+    for (int h = 0; h < 2; ++h) {
+        float strength = 0;
+        int ms = 0;
+        if (!TakeHaptic(h, strength, ms) || hapticGain <= 0)
+            continue;
+        XrHapticVibration v{XR_TYPE_HAPTIC_VIBRATION};
+        v.amplitude = std::clamp(strength * hapticGain, 0.0f, 1.0f);
+        v.duration = static_cast<XrDuration>(ms) * 1000000;
+        v.frequency = XR_FREQUENCY_UNSPECIFIED;
+        XrHapticActionInfo hi{XR_TYPE_HAPTIC_ACTION_INFO};
+        hi.action = haptic_;
+        hi.subactionPath = hands_[h];
+        const XrResult r = xrApplyHapticFeedback(session, &hi, reinterpret_cast<const XrHapticBaseHeader*>(&v));
+        if (loggedHaptics_ < 10) {
+            ++loggedHaptics_;
+            LOG_XR("vibration main %s : force %.2f, %d ms (%d)", h ? "droite" : "gauche", v.amplitude, ms,
+                   static_cast<int>(r));
+        }
+    }
 
     const ULONGLONG now = GetTickCount64();
     const float dt = lastCombatMs_ ? std::min(0.1f, (now - lastCombatMs_) / 1000.0f) : 0.0f;
     lastCombatMs_ = now;
 
-    // Déplacement : stick gauche -> Z/Q/S/D (W/A/S/D du jeu). X maintenu : le stick gauche
-    // pilote le menu radial des ordres et le personnage s'arrête.
+    // Boutons -> commandes choisies par le joueur. Menu radial ouvert : X (ou le clic gauche des manettes
+    // qui n'ont pas de X) y fait « retour » au lieu de sa commande.
+    using bindings::Control;
+    using bindings::Function;
     const XrVector2f move = GetVector(session, move_);
-    const bool ordersButton = GetBool(session, orders_, XR_NULL_PATH);
-    const bool aimMode = GetBool(session, aimMode_, XR_NULL_PATH);
+    const XrVector2f turn = GetVector(session, turn_);
+    bool down[bindings::kControls]{};
+    ReadButtons(session, down);
+    down[static_cast<int>(Control::RightStickUp)] = turn.y > JumpThreshold();
+    down[static_cast<int>(Control::RightStickDown)] = turn.y < -JumpThreshold();
+    const Control backButton =
+        bindings::HasControl(family_, Control::LeftPrimary) ? Control::LeftPrimary : Control::LeftStick;
     const bool radialWasOpen = radial_.open;
-    UpdateRadial(ordersButton && !ordersButtonDown_, radialWasOpen && aimMode && !aimModeDown_, move);
-    ordersButtonDown_ = ordersButton;
+    machine_.Capture(radialWasOpen ? backButton : Control::Count);
+    machine_.Update(down, map_.press, map_.hold, now);
+    UpdateMenuButton(GetBool(session, menuButton_[1]));
+    tabInRadial_ = ButtonFor(Function::Tab).empty();
+    UpdateRadial(machine_.Tapped(Function::Orders), radialWasOpen && machine_.Pressed(backButton), move);
+    ApplyKeys(bindings::Layer::Press);
+
+    // Déplacement : stick gauche -> Z/Q/S/D (W/A/S/D du jeu). Menu radial ouvert : le stick gauche le
+    // pilote et le personnage s'arrête.
     const bool walk = !radial_.open;
     input::InjectKey(kKeyW, walk && move.y > kMoveThreshold);
     input::InjectKey(kKeyS, walk && move.y < -kMoveThreshold);
@@ -963,7 +1277,6 @@ void XrControls::UpdateCombat(XrSession session, XrSpace space, XrTime time, con
 
     // Rotation du corps : stick droit horizontal. La visée (caméra du jeu) suit la main
     // droite et est asservie par le rendu (camera_hook) ; le stick tourne la vue.
-    const XrVector2f turn = GetVector(session, turn_);
     if (config::GetInt(config::Id::TurnMode) == 1) {
         // Par crans : un cran par poussée franche, stick à relâcher avant le suivant
         if (!snapLatched_ && std::fabs(turn.x) > kSnapPush) {
@@ -979,19 +1292,15 @@ void XrControls::UpdateCombat(XrSession session, XrSpace space, XrTime time, con
         AddTurn(-sign * amount * TurnRate() * dt); // stick à droite = tourner à droite
     }
 
-    // Stick droit vers le haut : saut
-    input::InjectKey(kKeySpace, turn.y > JumpThreshold());
-
     // Arc : gâchette droite tenue = bander et viser (axe des deux mains, précision selon leur
     // écart : combat_hook), relâchée = tir. Sinon, attaque au geste.
     const bool bow = IsBowMode();
-    const bool attackButton = GetBool(session, attack_, XR_NULL_PATH); // poignée droite
-    // Gâchette droite, avec hystérésis (une valeur qui oscille autour du seuil relâchait l'arc
-    // aussitôt bandé) ; avec l'arc, la poignée droite fait de même
-    const float triggerValue = GetFloat(session, draw_, XR_NULL_PATH);
-    triggerHeld_ = triggerValue > (triggerHeld_ ? kTriggerRelease : kActionThreshold);
+    // « Attaquer » (poignée droite) ; « bander, viser, prise à deux mains » (gâchette droite). Avec l'arc, les
+    // deux font de même.
+    const bool attackButton = machine_.Held(Function::Attack);
+    triggerHeld_ = machine_.Held(Function::MainHand);
     if (triggerHeld_ != triggerLogged_ || attackButton != gripLogged_) {
-        LOG_XR("main droite : gachette %s (%.2f), poignee %s", triggerHeld_ ? "tenue" : "relachee", triggerValue,
+        LOG_XR("main droite : gachette %s, poignee %s", triggerHeld_ ? "tenue" : "relachee",
                attackButton ? "tenue" : "relachee");
         triggerLogged_ = triggerHeld_;
         gripLogged_ = attackButton;
@@ -1031,101 +1340,76 @@ void XrControls::UpdateCombat(XrSession session, XrSpace space, XrTime time, con
     } else {
         drawing_ = false;
         swingHeld = UpdateSwing(space, time, head);
-        SetSwingBusy(swing_ == Swing::Measuring || swing_ == Swing::Aiming || swing_ == Swing::Held);
+        SetSwingBusy(swing_ == Swing::Measuring || swing_ == Swing::Aiming || swing_ == Swing::Held ||
+                     swing_ == Swing::Releasing);
     }
     useTriggerDown_ = useTrigger;
     // Armes de mêlée : gâchette droite tenue = arme tenue à deux mains (axe des deux mains)
-    const bool twoHand = !classic && !bow && !IsTriggerAttackMode() && triggerHeld_;
+    const bool triggerWeapon = IsTriggerAttackMode();
+    const bool twoHand = !classic && !bow && !triggerWeapon && triggerHeld_;
     if (twoHand != IsTwoHandGrip())
         LOG_XR("gachette droite : prise a deux mains %s", twoHand ? "oui" : "non");
     SetTwoHandGrip(twoHand);
     SetDrawing(drawing_);
-    const bool throwHeld = IsTriggerAttackMode() && (attackButton || triggerHeld_);
-    const bool attack = swingHeld || drawing_ || throwHeld || (!bow && attackButton);
-    const bool block = GetFloat(session, block_, XR_NULL_PATH) > kActionThreshold;
+    // Passage à une arme de jet ou de tir pendant que la gâchette tient l'arme à deux mains : il faut
+    // l'avoir relâchée avant, sinon la relâcher lançait la hache ou tirait le carreau
+    if (!triggerWeapon)
+        throwReady_ = false;
+    else if (!attackButton && !triggerHeld_)
+        throwReady_ = true;
+    const bool throwHeld = triggerWeapon && throwReady_ && (attackButton || triggerHeld_);
+    const bool attack = swingHeld || drawing_ || throwHeld || (!bow && !triggerWeapon && attackButton);
+    const bool block = machine_.Held(Function::Block);
     input::InjectMouseButton(0, attack);
     input::InjectMouseButton(1, block);
 
-    input::InjectKey(kKeyF, GetFloat(session, use_, XR_NULL_PATH) > kActionThreshold); // poignée gauche
-    // Bouclier : « bouclier suivant » du jeu (molette vers le bas, code 0xEF) sur B
-    const bool shield = GetBool(session, shield_, XR_NULL_PATH);
-    if (shield && !shieldDown_) {
-        input::InjectMouseWheel(-1);
-        LOG_XR("B : bouclier (molette vers le bas)");
+    // Arme et bouclier : « suivant » du jeu, un cran de molette vers le haut ou le bas
+    if (machine_.Tapped(Function::NextWeapon)) {
+        QueueWheel(1);
+        LOG_XR("changer d'arme (molette)");
     }
-    shieldDown_ = shield;
-
-    // Source du réticule : regard -> main gauche -> main droite. Sur les profils où ce bouton
-    // sert aussi d'Échap (X des Touch) : appui court = Échap, tenu 1 s = source du réticule ;
-    // sinon à l'appui. Menu radial ouvert : retour, sans rien d'autre.
-    static const char* const kAimNames[] = {"regard", "main gauche", "main droite"};
-    const ULONGLONG aimNow = GetTickCount64();
-    if (aimMode && !aimModeDown_) {
-        aimModeSinceMs_ = aimNow;
-        aimModeEscape_ = GetBool(session, escapeAlt_, XR_NULL_PATH);
-        aimModeLong_ = radialWasOpen;
-        if (!aimModeLong_ && !aimModeEscape_) {
-            aimModeLong_ = true;
-            LOG_XR("reticule : %s", kAimNames[static_cast<int>(CycleAimSource())]);
-        }
-    } else if (aimMode && !aimModeLong_ && aimNow - aimModeSinceMs_ >= kAimHoldMs) {
-        aimModeLong_ = true;
-        LOG_XR("X tenu : reticule : %s", kAimNames[static_cast<int>(CycleAimSource())]);
-    } else if (!aimMode && aimModeDown_ && !aimModeLong_ && aimModeEscape_) {
-        LOG_XR("X : Echap");
-        SendKeys({kKeyEscape});
+    if (machine_.Tapped(Function::Shield)) {
+        QueueWheel(-1);
+        LOG_XR("bouclier (molette vers le bas)");
     }
-    aimModeDown_ = aimMode;
-    // Clic du stick droit : appui court = coup de pied (E), tenu 1 s = vue 1re / 3e personne (R)
-    const bool view = GetBool(session, view_, XR_NULL_PATH);
-    const ULONGLONG viewNow = GetTickCount64();
-    if (view && !viewDown_) {
-        viewSinceMs_ = viewNow;
-        viewLong_ = false;
+    if (machine_.Tapped(Function::OrderMap)) {
+        SendKeys({kKeyBack});
+        ordersOpen_ = true;
+        LOG_XR("carte des ordres");
     }
-    if (view && !viewLong_ && viewNow - viewSinceMs_ >= kViewHoldMs) {
-        viewLong_ = true;
-        SendKeys({kKeyR});
-        NoteManualViewToggle();
-        LOG_XR("stick droit tenu : vue 1re / 3e personne (touche R)");
+    // Source du réticule : regard -> main gauche -> main droite
+    if (machine_.Tapped(Function::AimSource)) {
+        static const char* const kAimNames[] = {"regard", "main gauche", "main droite"};
+        LOG_XR("reticule : %s", kAimNames[static_cast<int>(CycleAimSource())]);
     }
-    if (!view && viewDown_ && !viewLong_) {
-        SendKeys({kKeyE});
-        LOG_XR("stick droit : coup de pied (touche E)");
-    }
-    viewDown_ = view;
     // Vue 1re personne par défaut : le jeu commence la mission en 3e personne
     if (TakeFirstPersonViewRequest()) {
         SendKeys({kKeyR});
         LOG_XR("vue 1re personne par defaut (touche R)");
     }
-    input::InjectKey(kKeyTab, GetBool(session, tabMenu_, XR_NULL_PATH));
-
-    // Bouton A : appui court = arme suivante (un cran de molette vers le haut, au relâchement) ;
-    // appui long = mode de l'arme (touche X du jeu : baïonnette, une / deux mains, lance couchée)
-    const bool weapon = GetFloat(session, weapon_, XR_NULL_PATH) > kActionThreshold;
-    const ULONGLONG weaponNow = GetTickCount64();
-    if (weapon && !weaponDown_) {
-        weaponSinceMs_ = weaponNow;
-        weaponLong_ = false;
+    if (!wheelQueue_.empty() && now - lastWheelMs_ >= kWheelGapMs) {
+        input::InjectMouseWheel(wheelQueue_.front());
+        wheelQueue_.pop_front();
+        lastWheelMs_ = now;
     }
-    if (weapon && !weaponLong_ && weaponNow - weaponSinceMs_ >= kWeaponModeHoldMs) {
-        weaponLong_ = true;
-        SendKeys({kKeyX});
-        LOG_XR("A tenu : mode de l'arme (touche X)");
-    }
-    if (!weapon && weaponDown_ && !weaponLong_) {
-        input::InjectMouseWheel(1);
-        LOG_XR("changer d'arme (molette)");
-    }
-    weaponDown_ = weapon;
 
     // Une commande des manettes (bouton, gâchette, stick) : retour aux commandes VR
-    if (attackButton || triggerHeld_ || block || aimMode || ordersButton || view || weapon || shield ||
-        GetFloat(session, use_, XR_NULL_PATH) > kActionThreshold || GetBool(session, tabMenu_, XR_NULL_PATH) ||
-        std::fabs(move.x) > kMoveThreshold || std::fabs(move.y) > kMoveThreshold || std::fabs(turn.x) > 0.5f ||
-        std::fabs(turn.y) > 0.5f)
+    if (machine_.Any() || std::fabs(move.x) > kMoveThreshold || std::fabs(move.y) > kMoveThreshold ||
+        std::fabs(turn.x) > 0.5f || std::fabs(turn.y) > 0.5f) {
         input::NoteControllerActivity();
+        // Une autre fenêtre a pris le premier plan : DirectInput ne donne plus rien au jeu, même pas
+        // Échap. Les menus la remettent devant au clic ; en combat, à la première commande.
+        // Refus de Windows : essais de plus en plus espacés (chacun simule un appui sur Alt).
+        if (now - lastFrontMs_ >= frontRetryMs_) {
+            lastFrontMs_ = now;
+            if (render::GameInFront()) {
+                frontRetryMs_ = kFrontRetryMs;
+            } else {
+                LOG_XR("le jeu n'est plus au premier plan : remis devant");
+                frontRetryMs_ = render::BringGameToFront() ? kFrontRetryMs : std::min(frontRetryMs_ * 2, kFrontRetryMaxMs);
+            }
+        }
+    }
 
     if (!loggedCombat_ && (attack || block || std::fabs(move.x) > kMoveThreshold || std::fabs(move.y) > kMoveThreshold)) {
         LOG_XR("premiere commande de combat (attaque %d, blocage %d, deplacement %.1f %.1f)", attack, block, move.x,

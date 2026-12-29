@@ -1,0 +1,3 @@
+# Scripts cmd : CRLF obligatoire (cmd relit le fichier par position ; avec des fins de ligne LF, goto et
+# les étiquettes peuvent échouer)
+*.bat text eol=crlf

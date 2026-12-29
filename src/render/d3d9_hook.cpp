@@ -6,9 +6,11 @@
 // l'ABI COM de d3d9.h, ils ne bougent pas avec les mises à jour de WSE2.
 #include "render/d3d9_hook.h"
 #include "engine/camera_hook.h"
+#include "render/frame_cost.h"
 #include "render/frame_profile.h"
 #include "render/frame_share.h"
 #include "render/game_window.h"
+#include "render/msaa_resolve.h"
 #include "render/ui_redirect.h"
 #include "util/hook.h"
 #include "util/log.h"
@@ -29,6 +31,8 @@ constexpr int kDeviceExPresentEx = 121;
 constexpr int kDeviceExResetEx = 132;
 constexpr int kSwapChainPresent = 3;
 constexpr int kDeviceSetRenderTarget = 37;
+constexpr int kDeviceStretchRect = 34;
+constexpr int kDeviceSetDepthStencilSurface = 39;
 constexpr int kDeviceShowCursor = 12;
 
 // Deux variantes possibles : 0 = device D3D9, 1 = device D3D9Ex. Leurs méthodes peuvent
@@ -50,6 +54,9 @@ using ResetExFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9Ex*, D3DPRESENT_PA
 DevicePresentFn g_devicePresent[kVariants]{};
 DeviceResetFn g_deviceReset[kVariants]{};
 SetRenderTargetFn g_setRenderTarget[kVariants]{};
+msaa::StretchRectFn g_stretchRect[kVariants]{};
+using SetDepthStencilFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, IDirect3DSurface9*);
+SetDepthStencilFn g_setDepthStencil[kVariants]{};
 ShowCursorFn g_showCursor[kVariants]{};
 std::atomic<int> g_gameCursor{-1};
 SwapChainPresentFn g_swapChainPresent[kVariants]{};
@@ -110,6 +117,7 @@ void OnPresent(IDirect3DDevice9* device, const char* via)
     CaptureFrame(device);
     engine::EndContextFrame(TakeCensusRequest());
     EndFrame();
+    msaa::EndFrame();
     profile::Capture(profile::NowMs() - captureStart);
 
     const unsigned long long n = ++g_frames;
@@ -143,6 +151,7 @@ HRESULT STDMETHODCALLTYPE HkDevicePresent(IDirect3DDevice9* self, const RECT* sr
         return g_devicePresent[V](self, src, dst, wnd, dirty);
     OnPresent(self, "IDirect3DDevice9::Present");
     profile::BeforePresent(self);
+    cost::BeforePresent(self);
     const HRESULT hr = g_devicePresent[V](self, src, dst, wnd, dirty);
     profile::AfterPresent();
     return hr;
@@ -159,6 +168,7 @@ HRESULT STDMETHODCALLTYPE HkSwapChainPresent(IDirect3DSwapChain9* self, const RE
     self->GetDevice(&device);
     OnPresent(device, "IDirect3DSwapChain9::Present");
     profile::BeforePresent(device);
+    cost::BeforePresent(device);
     if (device)
         device->Release();
     const HRESULT hr = g_swapChainPresent[V](self, src, dst, wnd, dirty, flags);
@@ -174,6 +184,7 @@ HRESULT STDMETHODCALLTYPE HkPresentEx(IDirect3DDevice9Ex* self, const RECT* src,
         return g_presentEx(self, src, dst, wnd, dirty, flags);
     OnPresent(self, "IDirect3DDevice9Ex::PresentEx");
     profile::BeforePresent(self);
+    cost::BeforePresent(self);
     const HRESULT hr = g_presentEx(self, src, dst, wnd, dirty, flags);
     profile::AfterPresent();
     return hr;
@@ -183,6 +194,23 @@ template <int V>
 HRESULT STDMETHODCALLTYPE HkSetRenderTarget(IDirect3DDevice9* self, DWORD index, IDirect3DSurface9* surface)
 {
     return g_setRenderTarget[V](self, index, FilterRenderTarget(index, surface));
+}
+
+template <int V>
+HRESULT STDMETHODCALLTYPE HkSetDepthStencil(IDirect3DDevice9* self, IDirect3DSurface9* surface)
+{
+    return g_setDepthStencil[V](self, FilterDepthStencil(surface));
+}
+
+// Résolutions MSAA du moteur notées (render/msaa_resolve : refaites après le dessin du contexte)
+template <int V>
+HRESULT STDMETHODCALLTYPE HkStretchRect(IDirect3DDevice9* self, IDirect3DSurface9* src, const RECT* srcRect,
+                                        IDirect3DSurface9* dst, const RECT* dstRect, D3DTEXTUREFILTERTYPE filter)
+{
+    const HRESULT hr = g_stretchRect[V](self, src, srcRect, dst, dstRect, filter);
+    if (SUCCEEDED(hr))
+        msaa::NoteStretchRect(g_stretchRect[V], self, src, srcRect, dst, dstRect, filter);
+    return hr;
 }
 
 template <int V>
@@ -204,6 +232,8 @@ HRESULT STDMETHODCALLTYPE HkDeviceReset(IDirect3DDevice9* self, D3DPRESENT_PARAM
     ReleaseForReset();
     ReleaseUiForReset();
     profile::ReleaseForReset();
+    cost::ReleaseForReset();
+    msaa::ReleaseForReset();
     const HRESULT hr = g_deviceReset[V](self, pp);
     LOG_RENDER("Reset -> 0x%08lX", static_cast<unsigned long>(hr));
     return hr;
@@ -215,6 +245,8 @@ HRESULT STDMETHODCALLTYPE HkResetEx(IDirect3DDevice9Ex* self, D3DPRESENT_PARAMET
     ReleaseForReset();
     ReleaseUiForReset();
     profile::ReleaseForReset();
+    cost::ReleaseForReset();
+    msaa::ReleaseForReset();
     const HRESULT hr = g_resetEx(self, pp, mode);
     LOG_RENDER("ResetEx -> 0x%08lX", static_cast<unsigned long>(hr));
     return hr;
@@ -272,6 +304,10 @@ int HookDevice(IDirect3DDevice9* device)
                V ? "IDirect3DDevice9Ex::SetRenderTarget" : "IDirect3DDevice9::SetRenderTarget");
     ok += Hook(device, kDeviceShowCursor, &HkShowCursor<V>, &g_showCursor[V],
                V ? "IDirect3DDevice9Ex::ShowCursor" : "IDirect3DDevice9::ShowCursor");
+    ok += Hook(device, kDeviceStretchRect, &HkStretchRect<V>, &g_stretchRect[V],
+               V ? "IDirect3DDevice9Ex::StretchRect" : "IDirect3DDevice9::StretchRect");
+    ok += Hook(device, kDeviceSetDepthStencilSurface, &HkSetDepthStencil<V>, &g_setDepthStencil[V],
+               V ? "IDirect3DDevice9Ex::SetDepthStencilSurface" : "IDirect3DDevice9::SetDepthStencilSurface");
 
     IDirect3DSwapChain9* sc = nullptr;
     if (SUCCEEDED(device->GetSwapChain(0, &sc)) && sc) {

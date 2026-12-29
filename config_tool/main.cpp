@@ -9,6 +9,9 @@
 // dans la fenêtre même. Seuls restent natifs le champ texte du dossier du jeu et les boîtes
 // Enregistrer/Ouvrir de Windows.
 //
+// Onglet Touches : boutons des manettes (src/util/bindings, le même que le panneau affiché dans le casque),
+// avec export et import séparés des préréglages.
+//
 // Préréglages : intégrés (PCVR, Steam Frame autonome) et de l'utilisateur
 // (warband_vr_presets\*.ini, exportables et importables), réglages Warband compris.
 // --launcher : lanceur ouvert par warband_vr_injector avant le jeu. Jouer enregistre et rend 0,
@@ -17,6 +20,7 @@
 #define WARBANDVR_WIDEN(x) WARBANDVR_WIDEN2(x)
 #define WARBANDVR_WVERSION WARBANDVR_WIDEN(WARBANDVR_VERSION)
 #include "game_settings.h"
+#include "util/bindings.h"
 #include "util/config.h"
 
 #include <windows.h>
@@ -58,7 +62,7 @@ float g_zoom = 1.0f;
 HFONT g_fontBody, g_fontBold, g_fontSmall, g_fontTitle, g_fontButton;
 HBRUSH g_editBrush;
 
-enum Tab { kTabLaunch, kTabDisplay, kTabControls, kTabCombat, kTabGame, kTabAdvanced, kTabCount };
+enum Tab { kTabLaunch, kTabDisplay, kTabControls, kTabCombat, kTabButtons, kTabGame, kTabAdvanced, kTabCount };
 int g_tab = kTabLaunch;
 int g_scroll = 0, g_contentHeight = 0;
 RECT g_content{};
@@ -103,6 +107,7 @@ enum ZoneType {
     kZNone,
     kZPlay, kZQuit, kZLanguage, kZZoomOut, kZZoomIn,
     kZPresetBox, kZPresetSave, kZPresetExport, kZPresetImport, kZPresetDelete,
+    kZMapReset, kZMapExport, kZMapImport,
     kZTab, kZRow, kZToggle, kZPrev, kZNext, kZValue, kZMinus, kZPlus, kZSlider,
     kZScrollTrack, kZOverlayBg, kZOverlayItem, kZOverlayClose,
 };
@@ -368,7 +373,25 @@ void StartWorkshopFetch()
 }
 
 // --- Lignes de réglages -------------------------------------------------------------------
-enum class RowKind { Bool, Choice, Float, Int, Text, Module, Language };
+enum class RowKind { Bool, Choice, Float, Int, Text, Module, Language, Button };
+
+// Ligne de l'onglet Touches : une commande de bouton (bindings::Slots)
+constexpr int kRowButton = 1000;
+
+bool IsButton(const Row& r)
+{
+    return !r.game && r.index >= kRowButton;
+}
+
+// Commandes proposées pour une ligne de l'onglet Touches, la commande par défaut en tête
+std::vector<bindings::Function> ButtonChoices(const Row& r)
+{
+    std::vector<bindings::Function> out;
+    for (int i = 0; i < bindings::kFunctions; ++i)
+        if (bindings::Allowed(static_cast<bindings::Function>(i), bindings::Slots()[r.index - kRowButton].layer))
+            out.push_back(static_cast<bindings::Function>(i));
+    return out;
+}
 
 // Ligne hors des réglages VR : langue du jeu (language.txt), onglet Lancement
 constexpr int kRowGameLanguage = -2;
@@ -409,6 +432,7 @@ const wchar_t* TabName(int tab)
     case kTabDisplay: return T(L"Display", L"Affichage");
     case kTabControls: return T(L"Controls", L"Controles");
     case kTabCombat: return T(L"Combat", L"Combat");
+    case kTabButtons: return T(L"Buttons", L"Touches");
     case kTabGame: return T(L"Game graphics", L"Graphismes");
     default: return T(L"Advanced", L"Avance");
     }
@@ -421,6 +445,17 @@ void BuildRows()
         if (game::Loaded())
             for (int i = 0; i < game::Count(); ++i)
                 g_rows.push_back({true, i});
+        return;
+    }
+    if (g_tab == kTabButtons) {
+        // Combat d'abord, appui et appui long de chaque bouton à la suite, puis les menus
+        for (int c = 0; c < bindings::kControls; ++c)
+            for (bindings::Layer layer : {bindings::Layer::Press, bindings::Layer::Hold})
+                if (const int slot = bindings::SlotIndex(layer, static_cast<bindings::Control>(c)); slot >= 0)
+                    g_rows.push_back({false, kRowButton + slot});
+        for (int c = 0; c < bindings::kControls; ++c)
+            if (const int slot = bindings::SlotIndex(bindings::Layer::Menu, static_cast<bindings::Control>(c)); slot >= 0)
+                g_rows.push_back({false, kRowButton + slot});
         return;
     }
     for (int i = 0; i < config::kCount; ++i) {
@@ -443,6 +478,8 @@ RowKind KindOf(const Row& r)
     }
     if (IsLanguage(r))
         return RowKind::Language;
+    if (IsButton(r))
+        return RowKind::Button;
     if (r.index == static_cast<int>(Id::Module))
         return RowKind::Module;
     switch (config::Def(static_cast<Id>(r.index)).kind) {
@@ -457,26 +494,33 @@ std::wstring Label(const Row& r)
 {
     if (IsLanguage(r))
         return T(L"Game language", L"Langue du jeu");
+    if (IsButton(r)) {
+        const bindings::Slot& s = bindings::Slots()[r.index - kRowButton];
+        const std::wstring name = bindings::ControlName(s.control, bindings::Family::Touch, g_lang);
+        return name + (s.layer == bindings::Layer::Hold   ? T(L", long press", L", appui long")
+                       : s.layer == bindings::Layer::Menu ? T(L", in menus and on the map", L", menus et carte")
+                                                          : L"");
+    }
     return r.game ? W(game::Get(r.index).label(g_lang)) : W(config::Def(static_cast<Id>(r.index)).label(g_lang));
 }
 
 float Value(const Row& r)
 {
-    if (IsLanguage(r))
+    if (IsLanguage(r) || IsButton(r))
         return 0;
     return r.game ? game::Value(r.index) : config::Get(static_cast<Id>(r.index));
 }
 
 float MinOf(const Row& r)
 {
-    if (IsLanguage(r))
+    if (IsLanguage(r) || IsButton(r))
         return 0;
     return r.game ? game::Get(r.index).minValue : config::Def(static_cast<Id>(r.index)).minValue;
 }
 
 float MaxOf(const Row& r)
 {
-    if (IsLanguage(r))
+    if (IsLanguage(r) || IsButton(r))
         return 1;
     return r.game ? game::Get(r.index).maxValue : config::Def(static_cast<Id>(r.index)).maxValue;
 }
@@ -489,6 +533,15 @@ std::vector<std::wstring> Choices(const Row& r)
         std::vector<std::wstring> names;
         for (const std::string& code : g_languages)
             names.push_back(LanguageName(code));
+        return names;
+    }
+    if (IsButton(r)) {
+        std::vector<std::wstring> names;
+        const bindings::Function standard = bindings::DefaultOf(bindings::Family::Touch, r.index - kRowButton);
+        for (bindings::Function f : ButtonChoices(r))
+            names.push_back(f == bindings::Function::Default
+                                ? bindings::FunctionName(f, g_lang) + std::wstring(L" : ") + bindings::FunctionName(standard, g_lang)
+                                : bindings::FunctionName(f, g_lang));
         return names;
     }
     return Split(r.game ? game::Get(r.index).choices(g_lang) : config::Def(static_cast<Id>(r.index)).choices(g_lang));
@@ -506,13 +559,17 @@ int ChoiceIndex(const Row& r)
         auto it = std::find(g_languages.begin(), g_languages.end(), cur);
         return it == g_languages.end() ? -1 : static_cast<int>(it - g_languages.begin());
     }
+    if (IsButton(r)) {
+        const std::vector<bindings::Function> list = ButtonChoices(r);
+        return static_cast<int>(std::find(list.begin(), list.end(), bindings::Get(r.index - kRowButton)) - list.begin());
+    }
     return r.game ? game::ChoiceIndex(r.index) : config::GetInt(static_cast<Id>(r.index));
 }
 
 // Réglage modifié : le préréglage courant ne correspond plus (sauf réglages du lancement)
 void Changed(const Row& r)
 {
-    if (r.game || (r.index >= 0 && config::InPreset(static_cast<Id>(r.index))))
+    if (r.game || (r.index >= 0 && !IsButton(r) && config::InPreset(static_cast<Id>(r.index))))
         g_presetDirty = true;
     InvalidateRect(g_window, nullptr, FALSE);
 }
@@ -527,6 +584,18 @@ void SetChoice(const Row& r, int k)
         config::SetText(Id::Module, ToAnsi(g_modules[k]));
     else if (IsLanguage(r))
         game::SetLanguage(g_languages[k]);
+    else if (IsButton(r)) {
+        // Échap doit rester sur un bouton : il ouvre le menu du jeu, et le panneau des touches dans le casque
+        const int slot = r.index - kRowButton;
+        const bindings::Function old = bindings::Get(slot);
+        const bool already = bindings::Effective(bindings::Family::Touch).escapeForced;
+        bindings::Set(slot, ButtonChoices(r)[k]);
+        if (!already && bindings::Effective(bindings::Family::Touch).escapeForced) {
+            bindings::Set(slot, old);
+            SetStatus(T(L"Kept: this is the last button with Escape. Give Escape to another button first.",
+                        L"Garde : c'est le dernier bouton avec Echap. Donnez d'abord Echap a un autre bouton."));
+        }
+    }
     else if (r.game)
         game::SetChoiceIndex(r.index, k);
     else
@@ -591,6 +660,18 @@ std::wstring HelpOf(const Row& r)
     if (IsLanguage(r))
         return T(L"Language of the game's texts (menus, dialogs), for every module that provides it. Applied at the next launch.",
                  L"Langue des textes du jeu (menus, dialogues), pour chaque module qui la propose. Appliquee au prochain lancement.");
+    if (IsButton(r)) {
+        const int slot = r.index - kRowButton;
+        const bindings::Slot& s = bindings::Slots()[slot];
+        if (s.layer == bindings::Layer::Hold &&
+            bindings::Continuous(bindings::Effective(bindings::Family::Touch).press[static_cast<int>(s.control)]))
+            return T(L"No effect for now: the command of this button works as long as it is held.",
+                     L"Sans effet pour l'instant : la commande de ce bouton agit tant qu'il est tenu.");
+        return T(L"Names of Touch controllers (X and Y on the left, A and B on the right). Default follows the controller in use. "
+                 L"In the headset: panel to the right of the game's Escape menu.",
+                 L"Noms des manettes Touch (X et Y a gauche, A et B a droite). Par defaut suit la manette utilisee. "
+                 L"Dans le casque : panneau a droite du menu Echap du jeu.");
+    }
     if (r.game)
         return W(game::Get(r.index).help(g_lang));
     const config::Definition& d = config::Def(static_cast<Id>(r.index));
@@ -797,10 +878,51 @@ void DeletePreset()
     SetStatus(T(L"Preset deleted.", L"Prereglage supprime."));
 }
 
+// Touches des manettes : fichier à partager, à part des préréglages. Même dossier que dans le casque.
+std::wstring AskMapping(bool save)
+{
+    wchar_t file[MAX_PATH] = L"";
+    const std::wstring dir = FromAnsi(bindings::ShareDir(g_path));
+    CreateDirectoryW(dir.c_str(), nullptr);
+    OPENFILENAMEW ofn{sizeof(ofn)};
+    ofn.hwndOwner = g_window;
+    ofn.lpstrFilter = L"WarbandVR buttons (*.ini)\0*.ini\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = dir.c_str();
+    ofn.lpstrDefExt = L"ini";
+    ofn.lpstrTitle = save ? T(L"Export the buttons", L"Exporter les touches") : T(L"Import buttons", L"Importer des touches");
+    ofn.Flags = OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST : OFN_FILEMUSTEXIST);
+    return (save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn)) ? file : L"";
+}
+
+void ExportMapping()
+{
+    const std::wstring path = AskMapping(true);
+    if (!path.empty())
+        SetStatus((bindings::Export(ToAnsi(path)) ? T(L"Buttons written: ", L"Touches ecrites : ")
+                                                  : T(L"Cannot write ", L"Ecriture impossible : ")) + path);
+}
+
+void ImportMapping()
+{
+    const std::wstring path = AskMapping(false);
+    if (path.empty())
+        return;
+    if (!bindings::Import(ToAnsi(path)))
+        SetStatus(T(L"This file has no controller buttons.", L"Ce fichier ne contient pas de touches de manettes."));
+    else
+        SetStatus((g_launcher ? T(L"Buttons imported, saved with PLAY: ", L"Touches importees, enregistrees avec JOUER : ")
+                              : T(L"Buttons imported, click Save to keep them: ", L"Touches importees, cliquez sur Enregistrer pour les garder : ")) + path);
+}
+
 // Enregistre réglages VR, langue, zoom, préréglage courant et réglages Warband modifiés
 bool SaveAll()
 {
-    config::Save(g_path);
+    if (!config::Save(g_path)) {
+        SetStatus(std::wstring(T(L"Cannot write ", L"Ecriture impossible : ")) + FromAnsi(g_path));
+        return false;
+    }
     config::SaveLanguage(g_path, g_lang);
     config::SavePresetName(g_path, ToAnsi(g_presetName));
     wchar_t zoom[16];
@@ -919,7 +1041,8 @@ COLORREF Lighter(COLORREF c)
     return RGB(std::min(255, GetRValue(c) + 25), std::min(255, GetGValue(c) + 25), std::min(255, GetBValue(c) + 25));
 }
 
-void Button(HDC dc, const RECT& r, const std::wstring& label, ZoneType t, ButtonStyle style = kNormal)
+void Button(HDC dc, const RECT& r, const std::wstring& label, ZoneType t, ButtonStyle style = kNormal,
+            const RECT* clip = nullptr)
 {
     const bool hover = Hovered(t) && style != kDisabled;
     COLORREF fill = style == kPrimary ? kAccent : style == kGo ? kPlay : kPanel;
@@ -928,7 +1051,7 @@ void Button(HDC dc, const RECT& r, const std::wstring& label, ZoneType t, Button
     Round(dc, r, S(10), fill, style == kNormal || style == kDisabled ? kBorder : fill);
     Text(dc, r, label, g_fontButton, style == kDisabled ? kOff : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     if (style != kDisabled)
-        AddZone(r, t);
+        AddZone(r, t, -1, clip);
 }
 
 RECT g_editRect{}; // position voulue du champ texte (dossier du jeu), vide : masqué
@@ -975,6 +1098,7 @@ void DrawRow(HDC dc, int i, RECT rr)
     }
     case RowKind::Choice:
     case RowKind::Module:
+    case RowKind::Button:
     case RowKind::Language: {
         RECT prev{ctrl.left, ctrl.top, ctrl.left + btn, ctrl.bottom};
         RECT next{ctrl.right - btn, ctrl.top, ctrl.right, ctrl.bottom};
@@ -1150,6 +1274,17 @@ void Paint(HDC dc, const RECT& client)
         Text(dc, RECT{nr.left + S(16), nr.top + S(10), nr.right - S(16), nr.bottom - S(8)}, note, g_fontBody, color,
              DT_LEFT | DT_WORDBREAK);
         y += S(94);
+    }
+    if (g_tab == kTabButtons) {
+        const int bw = (rowRight - g_content.left - 2 * S(10)) / 3;
+        const auto place = [&](int i) {
+            const int left = g_content.left + i * (bw + S(10));
+            return RECT{left, y, left + bw, y + S(50)};
+        };
+        Button(dc, place(0), T(L"All default", L"Tout par defaut"), kZMapReset, kNormal, &g_content);
+        Button(dc, place(1), T(L"Export buttons...", L"Exporter les touches..."), kZMapExport, kNormal, &g_content);
+        Button(dc, place(2), T(L"Import buttons...", L"Importer des touches..."), kZMapImport, kNormal, &g_content);
+        y += S(62);
     }
     for (int i = 0; i < static_cast<int>(g_rows.size()); ++i) {
         RECT rr{g_content.left, y, rowRight, y + rowH};
@@ -1345,6 +1480,16 @@ void Click(const Zone& z)
         break;
     case kZPresetDelete:
         DeletePreset();
+        break;
+    case kZMapReset:
+        bindings::ResetAll();
+        SetStatus(T(L"Default buttons restored.", L"Touches par defaut remises."));
+        break;
+    case kZMapExport:
+        ExportMapping();
+        break;
+    case kZMapImport:
+        ImportMapping();
         break;
     case kZTab:
         SelectTab(z.a);

@@ -25,6 +25,7 @@
 
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <fcntl.h>
 #include <io.h>
 #include <algorithm>
@@ -105,6 +106,87 @@ bool FileExists(const std::wstring& p)
 {
     DWORD a = GetFileAttributesW(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// Lancement impossible : écrit dans la console et le log, et dans une fenêtre si le joueur est passé par le
+// lanceur ou un double-clic (la console se referme aussitôt : il ne voyait rien)
+bool g_usedLauncher = false;
+
+int Fail(const std::wstring& french, const std::wstring& english)
+{
+    Out(stderr, L"[injector] ERREUR : %s\n", french.c_str());
+    DWORD pids[2];
+    const bool ownConsole = GetConsoleProcessList(pids, 2) == 1;
+    if ((g_usedLauncher || ownConsole) && !GetEnvironmentVariableW(L"WARBANDVR_TEST_SCRIPT", nullptr, 0)) {
+        const bool fr = config::LoadLanguage(config::DefaultPath()) == config::Lang::French;
+        MessageBoxW(nullptr, (fr ? french : english).c_str(), L"WarbandVR", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    }
+    return 1;
+}
+
+// Le jeu est-il déjà ouvert ? (une seconde instance se ferme aussitôt sans rien dire)
+bool GameRunning()
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return false;
+    PROCESSENTRY32W pe{sizeof(pe)};
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        found = _wcsicmp(pe.szExeFile, kExeName) == 0;
+    CloseHandle(snap);
+    return found;
+}
+
+// Manifeste OpenXR de SteamVR : dossier donné par OpenVR lui-même (openvrpaths.vrpath, JSON UTF-8,
+// « runtime » : [ "C:\\..." ]), sinon runtimes déclarés à Windows, sinon à côté du jeu. SteamVR et le jeu
+// peuvent être dans deux bibliothèques Steam différentes. Vide si introuvable.
+std::wstring FindSteamVR(const std::wstring& gameDir)
+{
+    constexpr wchar_t kManifest[] = L"\\steamxr_win64.json";
+    wchar_t local[MAX_PATH]{};
+    FILE* f = nullptr;
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) &&
+        _wfopen_s(&f, (std::wstring(local) + L"\\openvr\\openvrpaths.vrpath").c_str(), L"rb") == 0 && f) {
+        std::string text(65536, '\0');
+        text.resize(fread(text.data(), 1, text.size(), f));
+        fclose(f);
+        size_t p = text.find("\"runtime\"");
+        p = p == std::string::npos ? p : text.find('[', p);
+        const size_t end = p == std::string::npos ? p : text.find(']', p);
+        while (p != std::string::npos && (p = text.find('"', p)) != std::string::npos && p < end) {
+            std::string dir;
+            for (++p; p < end && text[p] != '"'; ++p) {
+                if (text[p] == '\\' && p + 1 < end)
+                    ++p;
+                dir += text[p];
+            }
+            ++p;
+            const int n = MultiByteToWideChar(CP_UTF8, 0, dir.data(), static_cast<int>(dir.size()), nullptr, 0);
+            std::wstring w(n, L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, dir.data(), static_cast<int>(dir.size()), w.data(), n);
+            if (n > 0 && FileExists(w + kManifest))
+                return w + kManifest;
+        }
+    }
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1\\AvailableRuntimes", 0, KEY_READ, &key) ==
+        ERROR_SUCCESS) {
+        std::wstring found;
+        for (DWORD i = 0; found.empty(); ++i) {
+            wchar_t name[1024];
+            DWORD size = 1024;
+            if (RegEnumValueW(key, i, name, &size, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
+                break;
+            if (wcsstr(name, L"steamxr_win64.json") && FileExists(name))
+                found = name;
+        }
+        RegCloseKey(key);
+        if (!found.empty())
+            return found;
+    }
+    const std::wstring beside = FullPath(gameDir + L"\\..\\SteamVR" + kManifest);
+    return FileExists(beside) ? beside : L"";
 }
 
 // Renvoie le nom du premier module graphique chargé dans le processus, ou vide
@@ -303,6 +385,7 @@ int wmain(int argc, wchar_t** argv)
                 fclose(g_log);
             return 0;
         }
+        g_usedLauncher = true;
         config::Load(config::DefaultPath());
     }
     if (gameDir.empty()) {
@@ -326,14 +409,19 @@ int wmain(int argc, wchar_t** argv)
     dllPath = FullPath(dllPath);
     const std::wstring exePath = gameDir + L"\\" + kExeName;
 
-    if (!FileExists(exePath)) {
-        Out(stderr, L"[injector] ERREUR : jeu introuvable : %s\n", exePath.c_str());
-        return 1;
-    }
-    if (!FileExists(dllPath)) {
-        Out(stderr, L"[injector] ERREUR : DLL introuvable : %s\n", dllPath.c_str());
-        return 1;
-    }
+    if (!FileExists(exePath))
+        return Fail(L"jeu introuvable : " + exePath + L"\n\nWSE2 doit être installé dans le dossier de Warband. Indiquez ce "
+                                                      L"dossier dans l'onglet Lancement.",
+                    L"Game not found: " + exePath + L"\n\nWSE2 must be installed in the Warband folder. Set this folder in "
+                                                    L"the Launch tab.");
+    if (!FileExists(dllPath))
+        return Fail(L"DLL introuvable : " + dllPath + L"\n\nExtrayez toute l'archive ; vérifiez la quarantaine de l'antivirus.",
+                    L"DLL not found: " + dllPath + L"\n\nExtract the whole archive; check your antivirus quarantine.");
+    for (int i = 0; i < 20 && GameRunning(); ++i)
+        Sleep(250); // partie précédente en train de se fermer
+    if (GameRunning())
+        return Fail(L"Warband (WSE2) est déjà ouvert : fermez-le avant de lancer la VR.",
+                    L"Warband (WSE2) is already running: close it before starting VR.");
 
     // Runtime OpenXR de ce lancement : variable XR_RUNTIME_JSON héritée par le jeu (le
     // chargeur OpenXR la préfère au runtime actif de Windows)
@@ -344,15 +432,14 @@ int wmain(int argc, wchar_t** argv)
             Out(stdout, L"[injector] Runtime VR : SteamVR (warband_vr.ini)\n");
     }
     if (steamvr && runtimeJson.empty()) {
-        // SteamVR est installé à côté du jeu (steamapps\common\SteamVR)
-        runtimeJson = FullPath(gameDir + L"\\..\\SteamVR\\steamxr_win64.json");
+        runtimeJson = FindSteamVR(gameDir);
+        if (runtimeJson.empty())
+            Out(stderr, L"[injector] ALERTE : SteamVR introuvable, runtime OpenXR actif de Windows utilisé\n");
     }
     if (!runtimeJson.empty()) {
         runtimeJson = FullPath(runtimeJson);
-        if (!FileExists(runtimeJson)) {
-            Out(stderr, L"[injector] ERREUR : runtime OpenXR introuvable : %s\n", runtimeJson.c_str());
-            return 1;
-        }
+        if (!FileExists(runtimeJson))
+            return Fail(L"runtime OpenXR introuvable : " + runtimeJson, L"OpenXR runtime not found: " + runtimeJson);
         SetEnvironmentVariableW(L"XR_RUNTIME_JSON", runtimeJson.c_str());
         Out(stdout, L"[injector] OpenXR    : %s\n", runtimeJson.c_str());
     } else {
@@ -375,7 +462,7 @@ int wmain(int argc, wchar_t** argv)
     if (!CreateProcessW(exePath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
                         early ? CREATE_SUSPENDED : 0, nullptr, gameDir.c_str(), &si, &pi)) {
         PrintLastError(L"CreateProcessW");
-        return 1;
+        return Fail(L"le jeu n'a pas pu être lancé : " + exePath, L"The game could not be started: " + exePath);
     }
     Out(stdout, L"[injector] Processus lancé, PID %lu\n", pi.dwProcessId);
 
@@ -412,6 +499,12 @@ int wmain(int argc, wchar_t** argv)
     Out(stdout, ok ? L"[injector] Injection réussie. Log : %s\\warbandVRlog\\warband_vr.log\n"
                : L"[injector] Injection échouée.\n",
             dllPath.substr(0, dllPath.find_last_of(L'\\')).c_str());
+
+    if (!ok)
+        Fail(L"la VR n'a pas pu être ajoutée au jeu. Détails : warbandVRlog\\warband_vr_injector.log. Un antivirus peut "
+             L"bloquer warband_vr.dll.",
+             L"VR could not be added to the game. Details: warbandVRlog\\warband_vr_injector.log. An antivirus may be "
+             L"blocking warband_vr.dll.");
 
     // Lancé par Steam (Proton, options de lancement) : Steam suit la partie tant que le
     // lanceur tourne, il attend donc la fin du jeu sans qu'il faille --wait

@@ -24,12 +24,19 @@ IDirect3DDevice9* GameDevice();
 void MarkStereoFrame();
 
 // Autour du rendu du contexte d'interface. Begin renvoie false si la redirection n'a pas lieu.
-bool BeginUiRedirect();
+// clearDepth : le contexte demande l'effacement de la profondeur (drapeau du moteur), refait sur la
+// profondeur de remplacement (MSAA sans post-effets)
+bool BeginUiRedirect(bool clearDepth);
 void EndUiRedirect();
 
 // Hook de SetRenderTarget : pendant la redirection, une demande de retour à la cible
 // d'origine est remplacée par notre texture
 IDirect3DSurface9* FilterRenderTarget(DWORD index, IDirect3DSurface9* surface);
+
+// Hook de SetDepthStencilSurface : pendant la redirection, le tampon de profondeur
+// multi-échantillonné du back buffer (antialiasing MSAA sans post-effets) est remplacé par le
+// nôtre, simple comme notre texture (D3D9 ne dessine rien si les deux diffèrent)
+IDirect3DSurface9* FilterDepthStencil(IDirect3DSurface9* surface);
 
 // Present : surface d'interface rendue pendant cette frame (nullptr sinon), et fin de frame
 IDirect3DSurface9* UiSurfaceForFrame();
