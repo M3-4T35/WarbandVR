@@ -95,14 +95,49 @@ struct String {
 };
 static_assert(sizeof(String) == 0x48);
 
+// Modèle : sommets et faces (rglMesh). Vecteurs du moteur : début, fin, capacité
+struct MeshVertex {
+    float position[3];            // +0x00
+    float deformed[3];            // +0x0C
+};
+struct MeshFaceCorner {
+    uint8_t pad0[0x40];
+    uint16_t vertexNo;            // +0x40
+};
+struct MeshFace {
+    uint16_t corners[3];          // +0x00
+};
+struct Mesh {
+    uint8_t pad0[0x60];
+    Mesh* baseMesh;               // +0x060 porte les données si ce modèle n'a pas les siennes
+    uint8_t pad1[0xD8 - 0x68];
+    MeshFaceCorner* cornersBegin; // +0x0D8
+    MeshFaceCorner* cornersEnd;
+    uint8_t pad2[0x108 - 0xE8];
+    MeshVertex* verticesBegin;    // +0x108
+    MeshVertex* verticesEnd;
+    uint8_t pad3[0x138 - 0x118];
+    MeshFace* facesBegin;         // +0x138
+    MeshFace* facesEnd;
+};
+static_assert(sizeof(MeshVertex) == 0x18 && sizeof(MeshFace) == 6);
+static_assert(offsetof(MeshFaceCorner, vertexNo) == 0x40 && sizeof(MeshFaceCorner) == 0x44 - 2);
+static_assert(offsetof(Mesh, cornersBegin) == 0xD8 && offsetof(Mesh, verticesBegin) == 0x108 &&
+              offsetof(Mesh, facesBegin) == 0x138);
+constexpr size_t kMeshFaceCornerSize = 0x44;
+
 // Maillage accroché à un os (rglMetaMesh)
 struct MetaMesh {
-    uint8_t pad0[0xC8];
+    uint8_t pad00[0x48];
+    Mesh** meshesBegin;           // +0x048 premier niveau de détail (le plus fin)
+    Mesh** meshesEnd;
+    uint8_t pad0[0xC8 - 0x58];
     Transform localTransform;     // +0x0C8 relatif à l'os
     uint32_t visibilityFlags;     // +0x108
     uint8_t pad1[0x110 - 0x10C];
     String name;                  // +0x110
 };
+static_assert(offsetof(MetaMesh, meshesBegin) == 0x48);
 static_assert(offsetof(MetaMesh, localTransform) == 0xC8);
 static_assert(offsetof(MetaMesh, name) == 0x110);
 

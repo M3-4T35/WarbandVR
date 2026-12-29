@@ -339,7 +339,7 @@ Un bouton, une gâchette ou un stick des manettes revient aux commandes VR.
 | Épée à deux mains, arme d'hast | Pareil, et en plus : **gâchette droite tenue** pour tenir l'arme à deux mains. Elle suit alors l'axe de vos deux manettes (du côté où pointe la manette droite), la main gauche se pose sur la poignée |
 | Bouclier | Suit la main gauche ; il pare tout ce qui le touche, sans tenir la défense |
 | Arc | Gâchette ou poignée droite tenue = bander, relâchée = tirer. La flèche suit l'axe de vos **deux mains** ; plus elles sont écartées, plus le tir est précis |
-| Arbalète, pistolet, mousquet, armes de jet | Gâchette ou poignée droite tenue = viser, relâchée = tirer ou lancer. Le réticule passe automatiquement sur la main droite, et le canon des armes à feu et des arbalètes pointe là où part le tir, dans tous les modules (mesuré la première fois que vous visez avec un type d'arme, puis gardé dans `warband_vr_guns.ini`). Pas de tir au geste |
+| Arbalète, pistolet, mousquet, armes de jet | Gâchette ou poignée droite tenue = viser, relâchée = tirer ou lancer. Le réticule passe automatiquement sur la main droite, et le canon des armes à feu et des arbalètes pointe là où part le tir, dans tous les modules (sa direction est lue dans le modèle 3D de chaque arme). Pas de tir au geste |
 
 ### Menu radial des ordres (clic du stick gauche)
 

@@ -33,10 +33,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
-#include <cwctype>
 #include <mutex>
-#include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #define LOG_ENGINE(...) ::vrlog::Write("[engine]", __VA_ARGS__)
 
@@ -342,53 +341,109 @@ void SolveArm(rgl::Skeleton* sk, int upper, const xr::HandPose& hand, const XrTo
 // --- Armes à feu et arbalètes : canon dans l'axe de visée (engine/gun_grip) --------------------
 GunGrips g_gunGrips;
 
-// Mesures gardées d'une partie à l'autre (warband_vr_guns.ini, à côté des réglages) : l'arme est droite dès l'apparition,
-// même dans un module où ses modèles sont orientés autrement que ceux de Native. Une section par module, nommée par une
-// empreinte de son nom ; une ligne par type d'arme.
-constexpr int kGunTypes[] = {9, 16, 17};
+// Direction du canon lue une fois dans le modèle de chaque arme (lecture protégée : structures du moteur)
+struct Barrel {
+    BarrelFinder finder;
+    int state = 0;    // 0 pas encore lu, 1 lu, -1 illisible
+    int tries = 0;
+    unsigned long long nextMs = 0;
+};
+std::mutex g_barrelMutex;
+std::unordered_map<int, Barrel> g_barrels;
+int g_heldKind = -1; // arme en main et depuis quand : juste après un changement, l'os peut encore porter l'ancien modèle
+unsigned long long g_heldSince = 0;
+constexpr unsigned long long kModelSettleMs = 150;
 
-bool GunMemory(std::string& path, std::string& section)
+struct Edges {
+    std::unordered_set<uint32_t> seen;
+    BarrelFinder* finder;
+};
+
+// Copie bornée d'un sommet de face ; faux si l'indice sort des tableaux
+bool CornerVertex(const rgl::Mesh* m, size_t corners, size_t vertices, uint16_t corner, uint16_t& vertex)
 {
-    if (testenv::Disabled("gun_memory"))
+    if (corner >= corners)
         return false;
-    std::wstring module = ModuleOf(GetCommandLineW());
-    if (module.empty())
-        return false;
-    uint32_t hash = 2166136261u; // FNV-1a
-    for (wchar_t c : module)
-        hash = (hash ^ static_cast<uint32_t>(towlower(c))) * 16777619u;
-    char name[32];
-    snprintf(name, sizeof name, "module_%08x", hash);
-    section = name;
-    path = config::DefaultPath();
-    path = path.substr(0, path.find_last_of('\\') + 1) + (testenv::Active() ? "warband_vr_guns.essai.ini" : "warband_vr_guns.ini");
-    return true;
+    vertex = reinterpret_cast<const rgl::MeshFaceCorner*>(reinterpret_cast<const uint8_t*>(m->cornersBegin) +
+                                                          corner * rgl::kMeshFaceCornerSize)->vertexNo;
+    return vertex < vertices;
 }
 
-void LoadGunMemory()
+int ReadMeshEdges(const rgl::Mesh* m, const rgl::Transform& t, Edges& edges)
 {
-    std::string path, section;
-    if (!GunMemory(path, section))
-        return;
-    for (const int type : kGunTypes) {
-        char text[200]{};
-        Axes a;
-        if (GetPrivateProfileStringA(section.c_str(), std::to_string(type).c_str(), "", text, sizeof text, path.c_str()) &&
-            ParseAxes(text, a)) {
-            g_gunGrips.Remember(type, a);
-            LOG_ENGINE("armes a feu : orientation du canon du type %d reprise de la partie precedente", type);
+    if (m && m->verticesBegin == m->verticesEnd && m->baseMesh)
+        m = m->baseMesh;
+    if (!m || !m->verticesBegin || !m->facesBegin || !m->cornersBegin)
+        return 0;
+    const size_t vertices = m->verticesEnd - m->verticesBegin, faces = m->facesEnd - m->facesBegin;
+    const size_t corners = (reinterpret_cast<const uint8_t*>(m->cornersEnd) - reinterpret_cast<const uint8_t*>(m->cornersBegin)) /
+                           rgl::kMeshFaceCornerSize;
+    if (vertices < 4 || vertices > 65536 || faces < 2 || faces > 200000 || corners < 4 || corners > 65536)
+        return 0;
+    edges.seen.clear();
+    int count = 0;
+    for (size_t i = 0; i < faces; ++i) {
+        uint16_t v[3];
+        for (int k = 0; k < 3; ++k)
+            if (!CornerVertex(m, corners, vertices, m->facesBegin[i].corners[k], v[k]))
+                return 0;
+        for (int k = 0; k < 3; ++k) {
+            const uint16_t a = std::min(v[k], v[(k + 1) % 3]), b = std::max(v[k], v[(k + 1) % 3]);
+            if (a == b || !edges.seen.insert(uint32_t{a} << 16 | b).second)
+                continue;
+            const float *p = m->verticesBegin[a].position, *q = m->verticesBegin[b].position;
+            const float x = q[0] - p[0], y = q[1] - p[1], z = q[2] - p[2];
+            edges.finder->AddEdge(t.s.x * x + t.f.x * y + t.u.x * z, t.s.y * x + t.f.y * y + t.u.y * z,
+                                  t.s.z * x + t.f.z * y + t.u.z * z);
+            ++count;
         }
     }
+    return count;
 }
 
-void SaveGunMemory(int kind, int type)
+int ReadBoneEdges(const rgl::Bone& bone, Edges& edges)
 {
-    std::string path, section;
-    Axes a;
-    if (!GunMemory(path, section) || !g_gunGrips.Get(kind, type, a))
+    int count = 0;
+    __try {
+        for (void** mm = bone.metaMeshesBegin; mm && mm < bone.metaMeshesEnd && mm < bone.metaMeshesBegin + 8; ++mm) {
+            const auto* meta = static_cast<const rgl::MetaMesh*>(*mm);
+            if (!meta)
+                continue;
+            for (rgl::Mesh** m = meta->meshesBegin; m && m < meta->meshesEnd && m < meta->meshesBegin + 16; ++m)
+                count += ReadMeshEdges(*m, meta->localTransform, edges);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return count;
+}
+
+// Modèle de l'arme en main, lu dès qu'il est accroché à l'os (thread de jeu ou de travail)
+void ReadBarrel(const rgl::Skeleton* sk, int kind)
+{
+    std::lock_guard lock(g_barrelMutex);
+    Barrel& b = g_barrels[kind];
+    const unsigned long long now = GetTickCount64();
+    if (kind != g_heldKind)
+        g_heldKind = kind, g_heldSince = now;
+    if (b.state || now < b.nextMs || now - g_heldSince < kModelSettleMs)
         return;
-    if (!WritePrivateProfileStringA(section.c_str(), std::to_string(type).c_str(), FormatAxes(a).c_str(), path.c_str()))
-        LOG_ENGINE("armes a feu : %s non enregistre (erreur %lu)", path.c_str(), GetLastError());
+    b.finder = {};
+    Edges edges{{}, &b.finder};
+    const int count = testenv::Disabled("barrel_model") ? 0 : ReadBoneEdges(sk->bones[rgl::kBoneItemR], edges);
+    float degrees = 0;
+    if (count > 0) {
+        b.state = 1;
+        if (b.finder.Best(degrees))
+            LOG_ENGINE("arme a feu %d : canon a %.1f degres dans son modele (%d aretes)", kind, degrees, count);
+        else
+            LOG_ENGINE("arme a feu %d : canon ambigu dans son modele (%d aretes), animation du jeu attendue", kind, count);
+    } else if (count < 0 || ++b.tries >= 10) {
+        b.state = -1;
+        LOG_ENGINE("arme a feu %d : modele illisible, canon mesure sur l'animation du jeu", kind);
+    } else {
+        b.nextMs = now + 300;
+    }
 }
 
 // Regard du jeu (caméra) dans le repère du personnage
@@ -430,28 +485,29 @@ void MeasureGun(const rgl::Skeleton* sk, const HeldGun& gun, const Axes& look)
                        rel.f.z, rel.u.x, rel.u.y, rel.u.z);
         }
     }
-    const GunGrips::Result result = g_gunGrips.Sample(gun.kind, gun.type, rel, gun.readyMs, now);
-    if (result == GunGrips::Result::None)
-        return;
-    const bool final = result == GunGrips::Result::Final;
-    LOG_ENGINE("arme a feu %d (type %d) : orientation du canon %s, s=(%.2f %.2f %.2f) f=(%.2f %.2f %.2f) u=(%.2f %.2f %.2f)",
-               gun.kind, gun.type, final ? "affinee" : "mesuree", rel.s.x, rel.s.y, rel.s.z, rel.f.x, rel.f.y, rel.f.z,
-               rel.u.x, rel.u.y, rel.u.z);
-    if (final)
-        SaveGunMemory(gun.kind, gun.type);
+    if (g_gunGrips.Sample(gun.kind, rel, gun.readyMs, now))
+        LOG_ENGINE("arme a feu %d (type %d) : animation du jeu mesuree, s=(%.2f %.2f %.2f) f=(%.2f %.2f %.2f) u=(%.2f %.2f %.2f), "
+                   "regard a %.1f degres dans le modele",
+                   gun.kind, gun.type, rel.s.x, rel.s.y, rel.s.z, rel.f.x, rel.f.y, rel.f.z, rel.u.x, rel.u.y, rel.u.z,
+                   BarrelAngle(rel));
 }
 
 // Orientation de l'arme pour que son canon suive le rayon de visée de la manette
-bool AimedGun(const xr::HandPose& hand, const HeldGun& gun, const XrToSkeleton& map, Axes& out)
+bool AimedGun(const xr::HandPose& hand, const HeldGun& gun, const XrToSkeleton& map, const Axes& look, Axes& out)
 {
     Axes rel;
     if (gun.reloading || !hand.aimValid || !config::GetBool(config::Id::GunAlign) || testenv::Disabled("gun_align"))
         return false;
-    // Pas encore mesurée : disposition relevée sur l'arbalète de Native (canon = f de l'objet) et sur les pistolets
-    // (f à 52 degrés au-dessus du canon)
-    if (!g_gunGrips.Get(gun.kind, gun.type, rel))
-        rel = gun.type == 16 ? Axes{{0, -0.616f, -0.788f, 0}, {0, 0.788f, -0.616f, 0}, {1, 0, 0, 0}}
-                         : Axes{{0, -1, 0, 0}, {0, 0, -1, 0}, {1, 0, 0, 0}};
+    // Ni modèle lisible, ni mesure : disposition relevée sur l'arbalète de Native et sur les pistolets
+    rel = AlongBarrel(gun.type == 16 ? 38.0f : 90.0f);
+    {
+        Axes measured;
+        const bool haveMeasure = g_gunGrips.Get(gun.kind, measured);
+        std::lock_guard lock(g_barrelMutex);
+        const auto it = g_barrels.find(gun.kind);
+        ResolveGun(it != g_barrels.end() && it->second.state > 0 ? &it->second.finder : nullptr,
+                   haveMeasure ? &measured : nullptr, rel);
+    }
     Orientation q = TurnAim({hand.aqx, hand.aqy, hand.aqz, hand.aqw}, config::Get(config::Id::GunPitch),
                             config::Get(config::Id::GunYaw));
     q = TurnAim(q, config::Get(config::Id::GunBarrelPitch), config::Get(config::Id::GunBarrelYaw));
@@ -463,7 +519,19 @@ bool AimedGun(const xr::HandPose& hand, const HeldGun& gun, const XrToSkeleton& 
         return map.Dir(ox, oy, oz);
     };
     // Même disposition que la caméra du jeu : s droite, f haut, u arrière
-    out = ComposeAxes({axis(1, 0, 0), axis(0, 1, 0), axis(0, 0, 1)}, rel);
+    const V back = axis(0, 0, 1);
+    out = ComposeAxes({axis(1, 0, 0), axis(0, 1, 0), back}, rel);
+    if (testenv::Active()) { // canon et regard du jeu (réticule, balle) : cap et hauteur dans le repère du personnage
+        static std::atomic<unsigned long long> last{0};
+        const unsigned long long now = GetTickCount64();
+        if (now - last > 400) {
+            last = now;
+            const auto yaw = [](const V& u) { return std::atan2(-u.x, -u.y) * 57.29578f; };
+            const auto pitch = [](const V& u) { return std::asin(std::clamp(-u.z, -1.0f, 1.0f)) * 57.29578f; };
+            LOG_ENGINE("essai : canon cap %.1f hauteur %.1f, regard du jeu cap %.1f hauteur %.1f", yaw(back), pitch(back),
+                       yaw(look.u), pitch(look.u));
+        }
+    }
     return true;
 }
 
@@ -613,8 +681,13 @@ void ApplyArms(rgl::Skeleton* sk, const rgl::Transform& frame, const rgl::Transf
     Axes held;
     bool aimed = false;
     if (gun.kind >= 0) {
-        MeasureGun(sk, gun, LookAxes(frame, camera));
-        aimed = hands[1].valid && AimedGun(hands[1], gun, map, held);
+        const Axes look = LookAxes(frame, camera);
+        ReadBarrel(sk, gun.kind);
+        MeasureGun(sk, gun, look);
+        aimed = hands[1].valid && AimedGun(hands[1], gun, map, look, held);
+    } else {
+        std::lock_guard lock(g_barrelMutex);
+        g_heldKind = -1;
     }
     // Arme à deux mains, gâchette droite tenue : l'arme suit l'axe des deux mains
     if (hands[0].valid && hands[1].valid && xr::IsTwoHandGrip() && PlayerHoldsTwoHandedWeapon())
@@ -755,7 +828,6 @@ bool InstallSkeletonHook()
         LOG_ENGINE("bras VR desactives (signature manquante)");
         return false;
     }
-    LoadGunMemory();
     MH_STATUS st = MH_Initialize();
     if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED)
         return false;

@@ -334,7 +334,7 @@ A button, trigger or stick of a controller switches back to VR controls.
 | Two-handed sword, polearm | Same, plus: **hold the right trigger** to grip with both hands. The weapon then follows the axis of your two controllers (pointing where the right controller points), the left hand lies on the handle |
 | Shield | Follows the left hand; it blocks whatever touches it, without holding block |
 | Bow | Hold the right trigger or grip to draw, release to shoot. The arrow follows the axis of your **two hands**; the further apart they are, the more accurate the shot |
-| Crossbow, pistol, musket, throwing weapons | Hold the right trigger or grip to aim, release to shoot or throw. The crosshair automatically moves to the right hand, and the barrel of guns and crossbows points where the shot goes, in every module (measured the first time you aim with a type of weapon, then kept in `warband_vr_guns.ini`). No gesture firing |
+| Crossbow, pistol, musket, throwing weapons | Hold the right trigger or grip to aim, release to shoot or throw. The crosshair automatically moves to the right hand, and the barrel of guns and crossbows points where the shot goes, in every module (its direction is read from the 3D model of each weapon). No gesture firing |
 
 ### Radial order menu (left stick click)
 

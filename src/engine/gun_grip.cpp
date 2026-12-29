@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
+#include <cstdlib>
 
 namespace engine {
 namespace {
@@ -45,22 +45,99 @@ float AngleBetween(const Axes& a, const Axes& b)
     return std::acos(std::clamp((trace - 1) / 2, -1.0f, 1.0f)) * 57.29578f;
 }
 
+void BarrelFinder::AddEdge(float s, float f, float u)
+{
+    const float len = std::sqrt(s * s + f * f + u * u);
+    if (!(len > 1e-4f && len < 10.0f) || std::fabs(u) > 0.15f * len)
+        return;
+    float a = std::atan2(f, s) * 57.29578f; // une arête n'a pas de sens : ramenée entre -45 et 135
+    if (a < -45)
+        a += 180;
+    if (a >= 135)
+        a -= 180;
+    bins_[std::clamp(static_cast<int>((a + 45) * kPerDegree), 0, kBins - 1)] += len;
+}
+
+float BarrelFinder::Smooth(int bin) const
+{
+    float sum = 0;
+    for (int k = -3 * kPerDegree; k <= 3 * kPerDegree; ++k) {
+        const float d = static_cast<float>(k) / kPerDegree;
+        sum += bins_[(bin + k + kBins) % kBins] * std::exp(-d * d / 2);
+    }
+    return sum;
+}
+
+// Pic des count directions à partir de from, comparé aux directions à plus de 12 degrés de lui dans la même plage
+bool BarrelFinder::Peak(int from, int count, float& degrees) const
+{
+    int best = from;
+    float top = 0, other = 0;
+    for (int i = from; i < from + count; ++i)
+        if (const float w = Smooth((i + kBins) % kBins); w > top)
+            top = w, best = i;
+    for (int i = from; i < from + count; ++i) {
+        int d = std::abs(i - best);
+        d = std::min(d, kBins - d);
+        if (d > 12 * kPerDegree)
+            other = std::max(other, Smooth((i + kBins) % kBins));
+    }
+    if (top <= 0 || top < kDominance * other)
+        return false;
+    float sum = 0, moment = 0; // centre du pic, plus fin que les cases
+    for (int k = -2 * kPerDegree; k <= 2 * kPerDegree; ++k) {
+        const float w = bins_[(best + k + kBins) % kBins];
+        sum += w, moment += w * k;
+    }
+    degrees = (best + 0.5f + (sum > 0 ? moment / sum : 0)) / kPerDegree - 45;
+    return true;
+}
+
+bool BarrelFinder::Best(float& degrees) const
+{
+    return Peak(0, kBins, degrees);
+}
+
+bool BarrelFinder::Near(float around, float& degrees) const
+{
+    const int half = static_cast<int>(kNearDegrees * kPerDegree);
+    return Peak(static_cast<int>((around + 45) * kPerDegree) - half, 2 * half + 1, degrees);
+}
+
+Axes AlongBarrel(float degrees)
+{
+    const float c = std::cos(degrees / 57.29578f), n = std::sin(degrees / 57.29578f);
+    return {{0, -n, -c, 0}, {0, c, -n, 0}, {1, 0, 0, 0}};
+}
+
+float BarrelAngle(const Axes& a)
+{
+    return std::atan2(-a.f.z, -a.s.z) * 57.29578f; // regard = -z
+}
+
+bool ResolveGun(const BarrelFinder* barrel, const Axes* measured, Axes& out)
+{
+    float degrees = 0;
+    if (measured) {
+        if (barrel && measured->u.x > 0.9f && barrel->Near(BarrelAngle(*measured), degrees))
+            out = AlongBarrel(degrees);
+        else
+            out = SnapBarrel(*measured);
+        return true;
+    }
+    if (!barrel || !barrel->Best(degrees))
+        return false;
+    out = AlongBarrel(degrees);
+    return true;
+}
+
 Axes SnapBarrel(const Axes& a)
 {
-    for (const rgl::Vector4* axis : {&a.f, &a.s, &a.u}) {
-        if (std::fabs(axis->z) < std::cos(kSnapDegrees / 57.29578f)) // regard = -z
-            continue;
-        // Plus petite rotation qui amène l'axe (ou son opposé) sur le regard : autour de r = axe x (-z)
-        const float sign = axis->z < 0 ? 1.0f : -1.0f;
-        const rgl::Vector4 v{axis->x * sign, axis->y * sign, axis->z * sign, 0};
-        const float rx = -v.y, ry = v.x, c = -v.z;
-        const auto turn = [&](const rgl::Vector4& p) { // Rodrigues, r non normé (longueur = sinus), r.z = 0
-            const float d = (rx * p.x + ry * p.y) / (1 + c);
-            return rgl::Vector4{p.x * c + ry * p.z + rx * d, p.y * c - rx * p.z + ry * d, p.z * c + rx * p.y - ry * p.x, 0};
-        };
-        return {turn(a.s), turn(a.f), turn(a.u)};
-    }
-    return a;
+    if (-a.f.z < std::cos(kSnapDegrees / 57.29578f)) // regard = -z
+        return a;
+    const float len = std::sqrt(a.s.x * a.s.x + a.s.y * a.s.y);
+    const float x = a.s.x / len, y = a.s.y / len;
+    return {{x, y, 0, 0}, {0, 0, -1, 0}, {-y, x, 0, 0}}; // u = s x f
 }
 
 Orientation TurnAim(const Orientation& q, float pitch, float yaw)
@@ -88,78 +165,32 @@ unsigned long long ReadyTimer::Update(bool ready, bool reset, unsigned long long
     return std::max(1ull, nowMs - sinceMs_);
 }
 
-std::string FormatAxes(const Axes& a)
+bool GunGrips::Sample(int kind, const Axes& itemInLook, unsigned long long readyMs, unsigned long long nowMs)
 {
-    char text[160];
-    std::snprintf(text, sizeof text, "%.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f", a.s.x, a.s.y, a.s.z, a.f.x, a.f.y,
-                  a.f.z, a.u.x, a.u.y, a.u.z);
-    return text;
-}
-
-bool ParseAxes(const char* text, Axes& a)
-{
-    Axes r;
-    if (std::sscanf(text, "%f %f %f %f %f %f %f %f %f", &r.s.x, &r.s.y, &r.s.z, &r.f.x, &r.f.y, &r.f.z, &r.u.x, &r.u.y,
-                    &r.u.z) != 9 || !Orthonormal(r))
+    if (kind < 0 || !Orthonormal(itemInLook))
         return false;
-    a = r;
+    std::lock_guard lock(mutex_);
+    if (known_.count(kind))
+        return false;
+    if (readyMs < kSettleMs || kind != kind_ || AngleBetween(reference_, itemInLook) > kSteadyDegrees) {
+        kind_ = kind, reference_ = itemInLook, sinceMs_ = nowMs;
+        return false;
+    }
+    if (nowMs - sinceMs_ < kSteadyMs)
+        return false;
+    known_[kind] = itemInLook;
+    kind_ = -1;
     return true;
 }
 
-std::wstring ModuleOf(const std::wstring& commandLine)
-{
-    const std::wstring key = L"--module ";
-    const size_t at = commandLine.find(key);
-    if (at == std::wstring::npos)
-        return {};
-    std::wstring name = commandLine.substr(at + key.size());
-    name = name.substr(0, name.find(L" --")); // un nom peut contenir des espaces
-    const wchar_t* const kTrim = L" \t\"";
-    const size_t first = name.find_first_not_of(kTrim);
-    return first == std::wstring::npos ? std::wstring{} : name.substr(first, name.find_last_not_of(kTrim) - first + 1);
-}
-
-GunGrips::Result GunGrips::Sample(int kind, int type, const Axes& itemInLook, unsigned long long readyMs,
-                                  unsigned long long nowMs)
-{
-    if (kind < 0 || !Orthonormal(itemInLook))
-        return Result::None;
-    std::lock_guard lock(mutex_);
-    const auto known = known_.find(kind);
-    if (known != known_.end() && known->second.final)
-        return Result::None;
-    if (readyMs < kSettleMs || kind != kind_ || AngleBetween(reference_, itemInLook) > kSteadyDegrees) {
-        kind_ = kind, reference_ = itemInLook, sinceMs_ = nowMs;
-        return Result::None;
-    }
-    const bool final = readyMs >= kFinalMs;
-    if (nowMs - sinceMs_ < kSteadyMs || (known != known_.end() && !final))
-        return Result::None;
-    const Axes snapped = SnapBarrel(itemInLook);
-    known_[kind] = {snapped, final};
-    byType_[type] = snapped;
-    kind_ = -1;
-    return final ? Result::Final : Result::First;
-}
-
-bool GunGrips::Get(int kind, int type, Axes& itemInLook) const
+bool GunGrips::Get(int kind, Axes& itemInLook) const
 {
     std::lock_guard lock(mutex_);
-    if (const auto it = known_.find(kind); it != known_.end()) {
-        itemInLook = it->second.axes;
-        return true;
-    }
-    const auto it = byType_.find(type);
-    if (it == byType_.end())
+    const auto it = known_.find(kind);
+    if (it == known_.end())
         return false;
     itemInLook = it->second;
     return true;
-}
-
-void GunGrips::Remember(int type, const Axes& itemInLook)
-{
-    std::lock_guard lock(mutex_);
-    byType_[type] = itemInLook;
 }
 
 } // namespace engine

@@ -828,13 +828,43 @@ void TestGunGrip()
     CHECK(engine::Orthonormal(pistol) && close(same.s, pistol.s.x, pistol.s.y, pistol.s.z) &&
           close(same.f, pistol.f.x, pistol.f.y, pistol.f.z) && close(same.u, pistol.u.x, pistol.u.y, pistol.u.z));
 
-    // Canon sur un autre axe de l'objet (s ici, ou son opposé) : aligné de même, sans tourner autour du canon
-    const Axes side{{0.025f, -0.070f, -0.9972f, 0}, {0.041f, 0.9968f, -0.069f, 0}, {0.9988f, -0.039f, 0.028f, 0}};
-    const Axes onSide = engine::SnapBarrel(side);
-    CHECK(engine::Orthonormal(side) && engine::Orthonormal(onSide) && close(onSide.s, 0, 0, -1));
-    CHECK(engine::AngleBetween(onSide, side) < 4.5f && std::fabs(onSide.f.z) < 1e-2f);
-    const Axes back{{-side.s.x, -side.s.y, -side.s.z, 0}, {-side.f.x, -side.f.y, -side.f.z, 0}, side.u};
-    CHECK(engine::Orthonormal(engine::SnapBarrel(back)) && close(engine::SnapBarrel(back).s, 0, 0, 1));
+    // Direction du canon lue dans le modèle : longues arêtes parallèles, crosse et arêtes en travers ignorées
+    CHECK(close(engine::AlongBarrel(90).f, 0, 0, -1) && close(engine::AlongBarrel(90).s, 0, -1, 0));
+    CHECK(close(engine::AlongBarrel(0).s, 0, 0, -1) && close(engine::AlongBarrel(0).f, 0, 1, 0));
+    CHECK(engine::Orthonormal(engine::AlongBarrel(40)) && std::fabs(engine::BarrelAngle(engine::AlongBarrel(40)) - 40) < 0.1f);
+    CHECK(engine::AngleBetween(engine::AlongBarrel(38), pistol) < 6 && std::fabs(engine::BarrelAngle(pistol) - 38) < 1);
+    const auto model = [](float barrel, float stock) {
+        engine::BarrelFinder b;
+        const auto edge = [&](float deg, float len, float across) {
+            b.AddEdge(len * std::cos(deg / 57.29578f), len * std::sin(deg / 57.29578f), across);
+        };
+        for (int i = 0; i < 12; ++i) {
+            edge(barrel + (i % 2 ? 0.8f : -0.8f) + (i % 3 ? 180.0f : 0.0f), 0.5f, 0); // canon un peu conique
+            edge(stock + i, 0.2f, 0.01f);
+            edge(15.0f * i, 0.05f, 0);
+            edge(0, 0.1f, 0.9f); // en travers
+        }
+        return b;
+    };
+    float deg = 0;
+    for (const float barrel : {90.0f, 40.0f, 9.5f, -1.0f, 134.0f}) {
+        const engine::BarrelFinder b = model(barrel, barrel + 50);
+        CHECK(b.Best(deg) && std::fabs(deg - barrel) < 0.6f);
+        CHECK(b.Near(barrel + 11, deg) && std::fabs(deg - barrel) < 0.6f);
+        CHECK(!b.Near(barrel - 90, deg) || std::fabs(deg - barrel) > 60);
+    }
+    engine::BarrelFinder none, two;
+    CHECK(!none.Best(deg) && !none.Near(40, deg));
+    for (int i = 0; i < 10; ++i)
+        two.AddEdge(1, 0, 0), two.AddEdge(0, 0.9f, 0); // deux directions possibles : l'animation départage
+    CHECK(!two.Best(deg) && two.Near(82, deg) && std::fabs(deg - 90) < 0.6f && two.Near(8, deg) && std::fabs(deg) < 0.6f);
+    Axes resolved;
+    const engine::BarrelFinder luger = model(23, 80); // animation à 38, canon à 23 : le modèle a raison
+    CHECK(engine::ResolveGun(&luger, nullptr, resolved) && std::fabs(engine::BarrelAngle(resolved) - 23) < 0.6f);
+    CHECK(engine::ResolveGun(&luger, &pistol, resolved) && std::fabs(engine::BarrelAngle(resolved) - 23) < 0.6f);
+    CHECK(engine::ResolveGun(nullptr, &pistol, resolved) && close(resolved.s, pistol.s.x, pistol.s.y, pistol.s.z) &&
+          close(resolved.f, pistol.f.x, pistol.f.y, pistol.f.z));
+    CHECK(!engine::ResolveGun(nullptr, nullptr, resolved) && !engine::ResolveGun(&two, nullptr, resolved));
 
     // Rafale : le jeu sort de visée une image toutes les 0,15 s ; une seule visée. Pause ou rechargement : nouvelle visée
     engine::ReadyTimer timer;
@@ -846,37 +876,22 @@ void TestGunGrip()
     CHECK(ready > 1300 && timer.Update(true, false, 6900) == 1);
     CHECK(timer.Update(true, false, 7100) == 200 && timer.Update(true, true, 7114) == 0 && timer.Update(true, false, 7128) == 1);
 
-    Axes parsed;
-    CHECK(engine::ParseAxes(engine::FormatAxes(side).c_str(), parsed) && close(parsed.s, side.s.x, side.s.y, side.s.z) &&
-          close(parsed.f, side.f.x, side.f.y, side.f.z) && close(parsed.u, side.u.x, side.u.y, side.u.z));
-    CHECK(!engine::ParseAxes("", parsed) && !engine::ParseAxes("1 0 0 1 0 0 0 0 1", parsed) && !engine::ParseAxes("1 0 0 0 1", parsed));
-    CHECK(engine::ModuleOf(L"\"C:\\jeu\\a.exe\" --module Viking Conquest --no-intro") == L"Viking Conquest");
-    CHECK(engine::ModuleOf(L"a.exe --no-intro --module \"Native\"") == L"Native" && engine::ModuleOf(L"a.exe") == L"" &&
-          engine::ModuleOf(L"a.exe --module ") == L"");
-
-    using Result = engine::GunGrips::Result;
     engine::GunGrips grips;
     Axes got;
-    CHECK(!grips.Get(5, 17, got));
+    CHECK(!grips.Get(5, got));
     const auto hold = [&](int kind, const Axes& a, unsigned long long from, unsigned long long to) {
         bool kept = false;
         for (unsigned long long t = from; t <= to; t += 14)
-            kept |= grips.Sample(kind, 17, a, t, 10000 + t) != Result::None;
+            kept |= grips.Sample(kind, a, t, 10000 + t);
         return kept;
     };
     CHECK(!hold(5, rel, 1, engine::GunGrips::kSettleMs)); // mouvement d'épauler en cours
-    CHECK(hold(5, rel, 1, 1200) && grips.Get(5, 17, got) && engine::AngleBetween(got, rel) < 0.1f);
-    CHECK(!hold(5, look, 1, 1900) && grips.Get(5, 17, got) && engine::AngleBetween(got, rel) < 0.1f); // gardée
-    CHECK(hold(5, look, 1, 2500) && grips.Get(5, 17, got) && engine::AngleBetween(got, look) < 0.1f); // affinée une fois
-    CHECK(!hold(5, rel, 1, 4000) && grips.Get(5, 17, got) && engine::AngleBetween(got, look) < 0.1f);
-    CHECK(grips.Get(6, 17, got) && !grips.Get(6, 16, got));                                  // même type : même animation
-    CHECK(hold(6, rel, 1, 1200) && grips.Get(6, 17, got) && engine::AngleBetween(got, rel) < 0.1f); // puis la sienne
-    CHECK(grips.Get(5, 17, got) && engine::AngleBetween(got, look) < 0.1f);
-    grips.Remember(16, side);
-    CHECK(grips.Get(9, 16, got) && close(got.s, side.s.x, side.s.y, side.s.z));
+    CHECK(hold(5, rel, 1, 1700) && grips.Get(5, got) && engine::AngleBetween(got, rel) < 0.1f);
+    CHECK(!hold(5, look, 1, 3000) && grips.Get(5, got) && engine::AngleBetween(got, rel) < 0.1f); // gardée
+    CHECK(!grips.Get(6, got) && hold(6, look, 1, 1700) && grips.Get(6, got));                       // par arme
     bool kept = false; // arme qui bouge encore : jamais retenue
-    for (unsigned long long t = 800; t < 2000; t += 14)
-        kept |= grips.Sample(7, 17, (t / 14) % 2 ? rel : look, t, t) != Result::None;
+    for (unsigned long long t = 1300; t < 2500; t += 14)
+        kept |= grips.Sample(7, (t / 14) % 2 ? rel : look, t, t);
     CHECK(!kept);
     Axes bad = rel;
     bad.f.x += 0.5f;
